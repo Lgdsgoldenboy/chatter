@@ -7,12 +7,15 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { getFirebaseAuth } from "@/lib/firebase";
+import { storyCategories } from "@/lib/stories";
+import type { StoryCategory } from "@/lib/stories";
 
 export type ProfileDetails = {
   displayName: string;
   bio: string;
   location: string;
   website: string;
+  interests: StoryCategory[];
 };
 
 export type MyProfile = {
@@ -49,17 +52,32 @@ export async function loadMyProfile(): Promise<MyProfile> {
       bio: data.bio ?? "",
       location: data.location ?? "",
       website: data.website ?? "",
+      interests: storyCategories.filter(
+        (category) =>
+          Array.isArray(data.interests) && data.interests.includes(category),
+      ),
     },
     email: user.email ?? "",
   };
 }
 
 function validateProfile(input: ProfileDetails): ProfileDetails {
+  if (
+    !Array.isArray(input.interests) ||
+    input.interests.length > storyCategories.length ||
+    input.interests.some((interest) => !storyCategories.includes(interest))
+  ) {
+    throw new Error("Choose interests from the available categories.");
+  }
+
   const details = {
     displayName: input.displayName.trim(),
     bio: input.bio.trim(),
     location: input.location.trim(),
     website: input.website.trim(),
+    interests: storyCategories.filter((category) =>
+      input.interests.includes(category),
+    ),
   };
 
   if (details.displayName.length < 2 || details.displayName.length > 80) {

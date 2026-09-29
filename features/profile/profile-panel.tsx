@@ -6,6 +6,8 @@ import type { FormEvent } from "react";
 import { FirebaseError } from "firebase/app";
 import { Globe, MapPin } from "lucide-react";
 import ThemeSelector from "@/components/ui/theme-selector";
+import ReadingHistorySettings from "@/features/profile/reading-history-settings";
+import { storyCategories } from "@/lib/stories";
 import {
   loadMyProfile,
   saveMyProfile,
@@ -78,7 +80,10 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
     };
   }, []);
 
-  function changeField(field: keyof ProfileDetails, value: string) {
+  function changeField(
+    field: Exclude<keyof ProfileDetails, "interests">,
+    value: string,
+  ) {
     setForm((current) => (current ? { ...current, [field]: value } : current));
     setMessage("");
     setError("");
@@ -358,6 +363,64 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
             />
           </div>
 
+          <fieldset aria-describedby="reading-interests-help">
+            <legend className="text-xl font-medium">Reading interests</legend>
+
+            <p id="reading-interests-help" className="mt-2 text-sm text-muted">
+              Choose topics you enjoy. Matching stories will appear first in
+              your For you feed. Leave everything unchecked to see the latest
+              stories.
+            </p>
+
+            <div className="mt-4 flex flex-wrap gap-3">
+              {storyCategories.map((interest) => {
+                const selected = form.interests.includes(interest);
+
+                return (
+                  <label
+                    key={interest}
+                    className={`flex min-h-11 cursor-pointer items-center gap-3
+                      rounded-md border px-4 py-3 text-sm ${
+                        selected
+                          ? "border-primary bg-surface-muted text-primary"
+                          : "border-border"
+                      }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      className="size-4 accent-primary"
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+
+                        setForm((current) => {
+                          if (!current) return current;
+
+                          return {
+                            ...current,
+                            interests: checked
+                              ? storyCategories.filter(
+                                  (category) =>
+                                    category === interest ||
+                                    current.interests.includes(category),
+                                )
+                              : current.interests.filter(
+                                  (category) => category !== interest,
+                                ),
+                          };
+                        });
+
+                        setMessage("");
+                        setError("");
+                      }}
+                    />
+                    {interest}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+
           <div className="flex flex-wrap gap-3 border-t border-border pt-6">
             <button type="submit" disabled={busy} className="button-primary">
               {busy ? "Please wait…" : "Save changes"}
@@ -377,6 +440,8 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
           </div>
         </fieldset>
       </form>
+
+      <ReadingHistorySettings />
 
       <section
         aria-labelledby="account-security"

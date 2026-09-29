@@ -5,6 +5,10 @@ import { useEffect, useState } from "react";
 import { FirebaseError } from "firebase/app";
 import { PenLine, Search } from "lucide-react";
 import BookmarkButton from "@/features/stories/bookmark-button";
+import { loadReadingHistory } from "@/lib/reading-history";
+import { rankFeed } from "@/lib/feed-ranking";
+import type { ReadingEntry } from "@/lib/feed-ranking";
+import { loadMyProfile } from "@/lib/profile";
 import {
   fetchStories,
   readingMinutes,
@@ -12,6 +16,7 @@ import {
 } from "@/lib/story-queries";
 import type { StoryListMode, StoryRecord } from "@/lib/story-queries";
 import { storyCategories } from "@/lib/stories";
+import type { StoryCategory } from "@/lib/stories";
 
 type StoryListProps = {
   mode: StoryListMode;
@@ -39,6 +44,11 @@ export default function StoryList({ mode }: StoryListProps) {
   const [state, setState] = useState<ListState>({
     status: "loading",
   });
+  const [feedView, setFeedView] = useState<"for-you" | "latest">("for-you");
+  const [interests, setInterests] = useState<StoryCategory[]>([]);
+  const [preferencesFailed, setPreferencesFailed] = useState(false);
+  const [history, setHistory] = useState<ReadingEntry[]>([]);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -48,11 +58,48 @@ export default function StoryList({ mode }: StoryListProps) {
 
     async function load() {
       try {
-        const stories = await fetchStories(mode);
+        const preferencesRequest =
+          mode === "feed"
+            ? loadMyProfile()
+                .then((profile) => ({
+                  interests: profile.details.interests,
+                  failed: false,
+                }))
+                .catch(() => ({
+                  interests: [] as StoryCategory[],
+                  failed: true,
+                }))
+            : Promise.resolve({
+                interests: [] as StoryCategory[],
+                failed: false,
+              });
 
-        if (!cancelled) {
-          setState({ status: "success", stories });
-        }
+        const historyRequest =
+          mode === "feed"
+            ? loadReadingHistory()
+                .then((entries) => ({ entries, failed: false }))
+                .catch(() => ({
+                  entries: [] as ReadingEntry[],
+                  failed: true,
+                }))
+            : Promise.resolve({
+                entries: [] as ReadingEntry[],
+                failed: false,
+              });
+
+        const [stories, preferences, recentHistory] = await Promise.all([
+          fetchStories(mode),
+          preferencesRequest,
+          historyRequest,
+        ]);
+
+        if (cancelled) return;
+
+        setInterests(preferences.interests);
+        setPreferencesFailed(preferences.failed);
+        setHistory(recentHistory.entries);
+        setHistoryFailed(recentHistory.failed);
+        setState({ status: "success", stories });
       } catch (error) {
         console.error("Story list failed:", error);
 
@@ -76,9 +123,15 @@ export default function StoryList({ mode }: StoryListProps) {
 
   const stories = state.status === "success" ? state.stories : [];
 
+  const personalized = !mine && feedView === "for-you";
+
+  const orderedStories = personalized
+    ? rankFeed(stories, interests, history)
+    : stories;
+
   const queryText = search.trim().toLowerCase();
 
-  const filtered = stories.filter((story) => {
+  const filtered = orderedStories.filter((story) => {
     const matchesSearch = [story.title, story.authorName, story.markdown]
       .join(" ")
       .toLowerCase()
@@ -124,6 +177,70 @@ export default function StoryList({ mode }: StoryListProps) {
           {mine ? "New story" : "Write a story"}
         </Link>
       </header>
+
+      {!mine && (
+        <div className="mt-8 border-b border-border pb-4">
+          <div role="group" aria-label="Feed ordering" className="flex gap-2">
+            {(
+              [
+                { value: "for-you", label: "For you" },
+                { value: "latest", label: "Latest" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={feedView === option.value}
+                onClick={() => setFeedView(option.value)}
+                className={`min-h-11 rounded-md px-5 text-sm font-medium ${
+                  feedView === option.value
+                    ? "bg-surface-muted text-primary"
+                    : "text-muted hover:bg-surface"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          {state.status === "success" && feedView === "for-you" && (
+            <div className="mt-4 space-y-2 text-sm text-muted">
+              <p role="status">
+                {interests.length > 0
+                  ? `Your selected interests come first: ${interests.join(", ")}.`
+                  : history.length > 0
+                    ? "Your recent reading helps order this feed."
+                    : "Showing the latest stories. Choose interests or open stories to personalize your feed."}
+
+                {interests.length > 0 && history.length > 0 && (
+                  <> Recent reading also helps order your recommendations.</>
+                )}
+              </p>
+
+              {(preferencesFailed || historyFailed) && (
+                <p role="status">
+                  Some personalization data couldn’t load. Using the available
+                  preferences, then the latest stories.{" "}
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="text-primary underline"
+                  >
+                    Retry
+                  </button>
+                </p>
+              )}
+
+              <Link
+                href="/settings"
+                className="inline-block text-primary underline"
+              >
+                Manage interests and reading history
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
 
       {mine && (
         <div
@@ -220,8 +337,10 @@ export default function StoryList({ mode }: StoryListProps) {
               {filtered.length} {filtered.length === 1 ? "story" : "stories"}
             </p>
             <p className="mt-1 text-xs text-muted">
-              Showing up to 50 recently updated stories. Search and filters
-              apply to this list.
+              {personalized && (interests.length > 0 || history.length > 0)
+                ? "Personalized ordering within the 50 most recently updated stories."
+                : "Showing up to 50 recently updated stories."}{" "}
+              Search and filters apply to this list.
             </p>
           </div>
 

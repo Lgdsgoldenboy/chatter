@@ -78,8 +78,13 @@ export async function loadOwnStory(id: string): Promise<EditableStory> {
 export async function saveStory(
   id: string | null,
   input: StoryInput,
+  expectedUserId?: string,
 ): Promise<string> {
   const { db, user } = await getStoryContext();
+
+  if (expectedUserId && user.uid !== expectedUserId) {
+    throw new Error("Your account changed. Refresh before saving.");
+  }
 
   const title = input.title.trim();
 
