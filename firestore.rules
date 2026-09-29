@@ -1,0 +1,170 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function publishedStory(storyId) {
+      return get(
+        /databases/$(database)/documents/stories/$(storyId)
+      ).data.status == 'published';
+    }
+
+    function validStory(data) {
+      return data.keys().hasAll([
+          'authorId', 'authorName', 'title', 'markdown',
+          'category', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'authorName', 'title', 'markdown',
+          'category', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.authorId is string
+        && data.authorName is string
+        && data.authorName.size() <= 100
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 160
+        && data.markdown is string
+        && data.markdown.size() <= 100000
+        && data.category in [
+          'Literature', 'Technology', 'Culture',
+          'Design', 'Personal growth'
+        ]
+        && data.status in ['draft', 'published']
+        && (
+          data.status == 'draft'
+          || data.markdown.size() > 0
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      function ownsProfile() {
+        return request.auth != null
+          && request.auth.uid == userId;
+      }
+
+      function validProfile(data) {
+        return data.keys().hasAll([
+            'displayName', 'bio', 'location', 'website', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'displayName', 'bio', 'location', 'website', 'updatedAt'
+          ])
+          && data.displayName is string
+          && data.displayName.size() >= 2
+          && data.displayName.size() <= 80
+          && data.bio is string
+          && data.bio.size() <= 300
+          && data.location is string
+          && data.location.size() <= 100
+          && data.website is string
+          && data.website.size() <= 200
+          && (
+            data.website == ''
+            || data.website.matches('https?://.*')
+          )
+          && data.updatedAt == request.time;
+      }
+
+      allow read: if ownsProfile();
+
+      allow create, update: if ownsProfile()
+        && validProfile(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    match /stories/{storyId} {
+      allow read: if resource.data.status == 'published'
+        || (
+          signedIn()
+          && resource.data.authorId == request.auth.uid
+        );
+
+      allow create: if signedIn()
+        && validStory(request.resource.data)
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn()
+        && resource.data.authorId == request.auth.uid
+        && validStory(request.resource.data)
+        && request.resource.data.authorId == resource.data.authorId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if signedIn()
+        && resource.data.authorId == request.auth.uid;
+    }
+
+    match /users/{userId}/bookmarks/{storyId} {
+      function ownsBookmarks() {
+        return signedIn() && request.auth.uid == userId;
+      }
+
+      allow read, delete: if ownsBookmarks();
+
+      allow create: if ownsBookmarks()
+        && request.resource.data.keys().hasAll([
+          'storyId', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'storyId', 'createdAt'
+        ])
+        && request.resource.data.storyId == storyId
+        && request.resource.data.createdAt == request.time
+        && publishedStory(storyId);
+
+      allow update: if false;
+    }
+
+    match /stories/{storyId}/likes/{userId} {
+      allow read: if publishedStory(storyId);
+
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && publishedStory(storyId)
+        && request.resource.data.keys().hasAll(['createdAt'])
+        && request.resource.data.keys().hasOnly(['createdAt'])
+        && request.resource.data.createdAt == request.time;
+
+      allow delete: if signedIn()
+        && request.auth.uid == userId;
+
+      allow update: if false;
+    }
+
+    match /stories/{storyId}/comments/{commentId} {
+      allow read: if publishedStory(storyId);
+
+      allow create: if signedIn()
+        && publishedStory(storyId)
+        && request.resource.data.keys().hasAll([
+          'authorId', 'authorName', 'text', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'authorId', 'authorName', 'text', 'createdAt'
+        ])
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() > 0
+        && request.resource.data.authorName.size() <= 100
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.createdAt == request.time;
+
+      allow delete: if signedIn()
+        && resource.data.authorId == request.auth.uid;
+
+      allow update: if false;
+    }
+  }
+}

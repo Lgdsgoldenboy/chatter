@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+build/
+coverage/
+playwright-report/
+test-results/
+playwright/.cache/
+package-lock.json
+package-lock.before-vitest.json
+next-env.d.ts
+.env*
