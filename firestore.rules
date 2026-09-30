@@ -13,6 +13,22 @@ service cloud.firestore {
       ).data.status == 'published';
     }
 
+    function validTag(tag) {
+      return tag is string
+        && tag.matches('^[a-z0-9][a-z0-9-]{0,29}$');
+    }
+
+    function validTags(tags) {
+      return tags is list
+        && tags.size() <= 5
+        && tags.toSet().size() == tags.size()
+        && (tags.size() < 1 || validTag(tags[0]))
+        && (tags.size() < 2 || validTag(tags[1]))
+        && (tags.size() < 3 || validTag(tags[2]))
+        && (tags.size() < 4 || validTag(tags[3]))
+        && (tags.size() < 5 || validTag(tags[4]));
+    }
+
     function validStory(data) {
       return data.keys().hasAll([
           'authorId', 'authorName', 'title', 'markdown',
@@ -20,7 +36,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'authorId', 'authorName', 'title', 'markdown',
-          'category', 'status', 'createdAt', 'updatedAt'
+          'category', 'status', 'createdAt', 'updatedAt', 'tags'
         ])
         && data.authorId is string
         && data.authorName is string
@@ -40,7 +56,8 @@ service cloud.firestore {
           || data.markdown.size() > 0
         )
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && validTags(data.get('tags', []));
     }
 
     match /users/{userId} {

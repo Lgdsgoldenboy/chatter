@@ -43,6 +43,23 @@ export default function StoryReader({ story }: { story: PublicStory }) {
             )}
           </div>
 
+          {story.tags.length > 0 && (
+            <ul aria-label="Story tags" className="mt-6 flex flex-wrap gap-2">
+              {story.tags.map((tag) => (
+                <li key={tag}>
+                  <Link
+                    href={`/explore?tag=${encodeURIComponent(tag)}`}
+                    className="inline-flex min-h-11 items-center rounded-full
+                      bg-surface-muted px-4 py-2 text-sm text-primary
+                      hover:underline"
+                  >
+                    #{tag}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+
           <div className="mt-6 flex flex-wrap items-start gap-3">
             <BookmarkButton storyId={story.id} />
 

@@ -1,19 +1,40 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { storyCategories } from "@/lib/stories";
 import { fetchExplorePage } from "@/lib/explore";
 import type { ExploreCategory, ExplorePage } from "@/lib/explore";
 import { readingMinutes, storyExcerpt } from "@/lib/story-queries";
+import { normalizeTag } from "@/lib/story-tags";
 import BookmarkButton from "@/features/stories/bookmark-button";
 
 const categories: ExploreCategory[] = ["All", ...storyCategories];
 
 export default function ExploreStories() {
+  return (
+    <Suspense fallback={<p className="p-8 text-muted">Opening Explore…</p>}>
+      <ExploreContent />
+    </Suspense>
+  );
+}
+
+function ExploreContent() {
   const [category, setCategory] = useState<ExploreCategory>("All");
   const [search, setSearch] = useState("");
+  const searchParams = useSearchParams();
+  const rawTag = searchParams.get("tag") ?? "";
+
+  let tag = "";
+  let tagError = "";
+
+  try {
+    tag = rawTag ? normalizeTag(rawTag) : "";
+  } catch {
+    tagError = "This tag is invalid. Clear it to browse stories.";
+  }
 
   return (
     <section className="mx-auto max-w-5xl px-5 py-8 sm:px-8 lg:py-12">
@@ -55,6 +76,42 @@ export default function ExploreStories() {
         additional stories.
       </p>
 
+      <form action="/explore" method="get" className="mt-6">
+        <label htmlFor="explore-tag" className="form-label">
+          Filter by tag
+        </label>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            key={rawTag}
+            id="explore-tag"
+            name="tag"
+            defaultValue={rawTag}
+            maxLength={60}
+            placeholder="For example: poetry"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="form-input sm:max-w-xs"
+          />
+
+          <button type="submit" className="button-secondary">
+            Apply tag
+          </button>
+
+          {rawTag && (
+            <Link href="/explore" className="text-sm text-primary underline">
+              Clear tag
+            </Link>
+          )}
+        </div>
+
+        {tag && (
+          <p className="mt-3 text-sm text-muted">
+            Showing stories tagged #{tag}.
+          </p>
+        )}
+      </form>
+
       <div
         role="group"
         aria-label="Explore by topic"
@@ -78,22 +135,31 @@ export default function ExploreStories() {
         ))}
       </div>
 
-      <ExploreResults
-        key={category}
-        category={category}
-        search={search}
-        clearSearch={() => setSearch("")}
-      />
+      {tagError ? (
+        <p role="alert" className="mt-6 text-danger">
+          {tagError}
+        </p>
+      ) : (
+        <ExploreResults
+          key={`${category}:${tag}`}
+          category={category}
+          tag={tag}
+          search={search}
+          clearSearch={() => setSearch("")}
+        />
+      )}
     </section>
   );
 }
 
 function ExploreResults({
   category,
+  tag,
   search,
   clearSearch,
 }: {
   category: ExploreCategory;
+  tag: string;
   search: string;
   clearSearch: () => void;
 }) {
@@ -107,7 +173,7 @@ function ExploreResults({
 
     async function load() {
       try {
-        const result = await fetchExplorePage(category);
+        const result = await fetchExplorePage(category, null, tag);
 
         if (!cancelled) setPage(result);
       } catch (loadError) {
@@ -124,7 +190,7 @@ function ExploreResults({
     return () => {
       cancelled = true;
     };
-  }, [category]);
+  }, [category, tag]);
 
   async function loadMore() {
     if (!page || !page.hasMore || busyRef.current) return;
@@ -134,7 +200,7 @@ function ExploreResults({
     setError("");
 
     try {
-      const nextPage = await fetchExplorePage(category, page.cursor);
+      const nextPage = await fetchExplorePage(category, page.cursor, tag);
 
       setPage((current) => {
         if (!current) return nextPage;
@@ -255,6 +321,25 @@ function ExploreResults({
               <p className="mt-3 max-w-3xl text-muted">
                 {storyExcerpt(story.markdown)}
               </p>
+
+              {story.tags.length > 0 && (
+                <ul
+                  aria-label="Story tags"
+                  className="mt-4 flex flex-wrap gap-2"
+                >
+                  {story.tags.map((storyTag) => (
+                    <li key={storyTag}>
+                      <Link
+                        href={`/explore?tag=${encodeURIComponent(storyTag)}`}
+                        className="inline-flex min-h-11 items-center rounded-full
+                          bg-surface-muted px-3 py-2 text-sm text-primary hover:underline"
+                      >
+                        #{storyTag}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
 
               <div
                 className="mt-5 flex flex-wrap items-center

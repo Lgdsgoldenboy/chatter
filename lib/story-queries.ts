@@ -12,6 +12,7 @@ import {
 } from "firebase/firestore";
 import type { DocumentData } from "firebase/firestore";
 import { getFirebaseAuth } from "@/lib/firebase";
+import { readStoryTags } from "@/lib/story-tags";
 import type { EditableStory } from "@/lib/stories";
 
 export type StoryRecord = EditableStory & {
@@ -29,6 +30,7 @@ export function mapStory(id: string, data: DocumentData): StoryRecord {
     markdown: data.markdown,
     category: data.category,
     status: data.status,
+    tags: readStoryTags(data.tags),
     updatedAt:
       data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null,
   };

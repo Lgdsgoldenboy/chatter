@@ -14,6 +14,7 @@ import {
   writeRecovery,
 } from "@/lib/draft-recovery";
 import type { RecoveryDraft } from "@/lib/draft-recovery";
+import { parseTagsInput } from "@/lib/story-tags";
 import { loadOwnStory, saveStory, storyCategories } from "@/lib/stories";
 import type { StoryCategory, StoryStatus } from "@/lib/stories";
 
@@ -50,6 +51,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   const [title, setTitle] = useState("");
   const [markdown, setMarkdown] = useState("");
   const [category, setCategory] = useState<StoryCategory>("Literature");
+  const [tagsText, setTagsText] = useState("");
   const [status, setStatus] = useState<StoryStatus>("draft");
   const [recovery, setRecovery] = useState<RecoveryDraft | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState("");
@@ -96,11 +98,13 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           title: story?.title ?? "",
           markdown: story?.markdown ?? "",
           category: story?.category ?? "Literature",
+          tagsText: story?.tags.join(", ") ?? "",
         };
 
         setTitle(initial.title);
         setMarkdown(initial.markdown);
         setCategory(initial.category);
+        setTagsText(initial.tagsText);
         setStatus(story?.status ?? "draft");
 
         const key = recoveryKey(userId, storyId);
@@ -113,7 +117,8 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
             saved !== null &&
             (saved.title !== initial.title ||
               saved.markdown !== initial.markdown ||
-              saved.category !== initial.category);
+              saved.category !== initial.category ||
+              saved.tagsText !== initial.tagsText);
 
           if (differs) {
             setRecovery(saved);
@@ -173,10 +178,15 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
       title,
       markdown,
       category,
+      tagsText,
       ...patch,
     };
 
-    if (next.title.length > 160 || next.markdown.length > 100000) {
+    if (
+      next.title.length > 160 ||
+      next.markdown.length > 100000 ||
+      next.tagsText.length > 200
+    ) {
       setError("This change exceeds the editor’s character limit.");
       return;
     }
@@ -184,6 +194,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     setTitle(next.title);
     setMarkdown(next.markdown);
     setCategory(next.category);
+    setTagsText(next.tagsText);
     setDirty(true);
     setMessage("");
     setError("");
@@ -213,6 +224,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     setTitle(recovery.title);
     setMarkdown(recovery.markdown);
     setCategory(recovery.category);
+    setTagsText(recovery.tagsText);
     setRecovery(null);
     setDirty(true);
     setError("");
@@ -294,6 +306,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           markdown,
           category,
           status: nextStatus,
+          tags: parseTagsInput(tagsText),
         },
         expectedUserId,
       );
@@ -499,6 +512,29 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="mt-6">
+          <label htmlFor="story-tags" className="form-label">
+            Tags
+          </label>
+
+          <input
+            id="story-tags"
+            value={tagsText}
+            onChange={(event) => changeDraft({ tagsText: event.target.value })}
+            maxLength={200}
+            placeholder="poetry, faith, personal-growth"
+            aria-describedby="story-tags-help"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="form-input"
+          />
+
+          <p id="story-tags-help" className="mt-2 text-sm text-muted">
+            Add up to five tags, separated by commas. Each tag can contain 1–30
+            letters, numbers, or hyphens. Spaces become hyphens.
+          </p>
         </div>
 
         <div

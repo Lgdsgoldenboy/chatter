@@ -3,6 +3,7 @@ import "server-only";
 import { cache } from "react";
 import { Timestamp } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebase-admin";
+import { readStoryTags } from "@/lib/story-tags";
 
 export type PublicStory = {
   id: string;
@@ -10,6 +11,7 @@ export type PublicStory = {
   markdown: string;
   authorName: string;
   category: string;
+  tags: string[];
   updatedAt: string | null;
 };
 
@@ -44,6 +46,7 @@ export const getPublicStory = cache(
           ? data.authorName
           : "Chatter writer",
       category: typeof data.category === "string" ? data.category : "Stories",
+      tags: readStoryTags(data.tags),
       updatedAt:
         data.updatedAt instanceof Timestamp
           ? data.updatedAt.toDate().toISOString()

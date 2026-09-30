@@ -5,6 +5,7 @@ export type RecoveryDraft = {
   title: string;
   markdown: string;
   category: StoryCategory;
+  tagsText: string;
 };
 
 export function recoveryKey(userId: string, storyId?: string) {
@@ -34,10 +35,17 @@ export function readRecovery(key: string): RecoveryDraft | null {
     throw new Error("The recovery copy is invalid.");
   }
 
+  const tagsText = "tagsText" in value ? value.tagsText : "";
+
+  if (typeof tagsText !== "string" || tagsText.length > 200) {
+    throw new Error("The recovery copy has invalid tags.");
+  }
+
   return {
     title: value.title,
     markdown: value.markdown,
     category: value.category as StoryCategory,
+    tagsText,
   };
 }
 

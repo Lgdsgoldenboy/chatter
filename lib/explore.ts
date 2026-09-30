@@ -14,6 +14,7 @@ import type {
   QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { getFirebaseAuth } from "@/lib/firebase";
+import { normalizeTag } from "@/lib/story-tags";
 import { mapStory } from "@/lib/story-queries";
 import type { StoryRecord } from "@/lib/story-queries";
 import type { StoryCategory } from "@/lib/stories";
@@ -33,6 +34,7 @@ const PAGE_SIZE = 12;
 export async function fetchExplorePage(
   category: ExploreCategory,
   cursor: ExploreCursor = null,
+  tag = "",
 ): Promise<ExplorePage> {
   const auth = getFirebaseAuth();
 
@@ -44,6 +46,10 @@ export async function fetchExplorePage(
 
   if (category !== "All") {
     constraints.push(where("category", "==", category));
+  }
+
+  if (tag) {
+    constraints.push(where("tags", "array-contains", normalizeTag(tag)));
   }
 
   constraints.push(orderBy("updatedAt", "desc"));
