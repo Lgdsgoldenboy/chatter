@@ -193,5 +193,21 @@ service cloud.firestore {
     match /users/{userId}/notifications/{notificationId} {
       allow read, write: if false;
     }
+
+    match /users/{userId}/blockedUsers/{blockedUserId} {
+      allow read, write: if false;
+    }
+
+    match /messageLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /reportLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /messageReports/{reportId} {
+      allow read, write: if false;
+    }
   }
 }

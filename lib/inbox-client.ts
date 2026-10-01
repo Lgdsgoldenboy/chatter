@@ -26,6 +26,8 @@ export type InboxData = {
   messages: InboxMessage[];
   peerName: string;
   lastMessageId: string | null;
+  blockedByMe: boolean;
+  canSend: boolean;
 };
 
 export async function authenticatedRequest<T>(

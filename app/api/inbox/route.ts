@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { ApiError, apiErrorResponse, requireUserId } from "@/lib/api-auth";
 import { getAdminDb } from "@/lib/firebase-admin";
+import { nextMessageUsage } from "@/lib/message-limits";
 import { getPublicAuthor } from "@/lib/server-authors";
 
 export const runtime = "nodejs";
@@ -52,6 +53,8 @@ export async function GET(request: Request) {
     let messages: { id: string; text: string; mine: boolean }[] = [];
     let peerName = "";
     let lastMessageId: string | null = null;
+    let blockedByMe = false;
+    let canSend = false;
 
     if (peer) {
       const author = await getPublicAuthor(peer);
@@ -59,6 +62,24 @@ export async function GET(request: Request) {
       if (!author) throw new ApiError("This author is unavailable.", 404);
 
       peerName = author.displayName;
+
+      const [myBlock, theirBlock] = await Promise.all([
+        db
+          .collection("users")
+          .doc(uid)
+          .collection("blockedUsers")
+          .doc(peer)
+          .get(),
+        db
+          .collection("users")
+          .doc(peer)
+          .collection("blockedUsers")
+          .doc(uid)
+          .get(),
+      ]);
+
+      blockedByMe = myBlock.exists;
+      canSend = !myBlock.exists && !theirBlock.exists;
 
       const reference = db
         .collection("conversations")
@@ -114,6 +135,8 @@ export async function GET(request: Request) {
       messages,
       peerName,
       lastMessageId,
+      blockedByMe,
+      canSend,
     });
   } catch (error) {
     return apiErrorResponse(error, "Inbox loading failed:");
@@ -158,6 +181,99 @@ export async function POST(request: Request) {
     const reference = db
       .collection("conversations")
       .doc(conversationId(uid, peerId));
+
+    if (body.action === "block" || body.action === "unblock") {
+      const blockRef = db
+        .collection("users")
+        .doc(uid)
+        .collection("blockedUsers")
+        .doc(peerId);
+
+      if (body.action === "block") {
+        const peer = await getPublicAuthor(peerId);
+
+        if (!peer) {
+          throw new ApiError("This author is unavailable.", 404);
+        }
+
+        await blockRef.set({ createdAt: Timestamp.now() });
+      } else {
+        await blockRef.delete();
+      }
+
+      return success({ ok: true });
+    }
+
+    if (body.action === "report") {
+      const reasons = ["spam", "harassment", "threats", "other"];
+
+      if (
+        !validId(body.messageId) ||
+        typeof body.reason !== "string" ||
+        !reasons.includes(body.reason)
+      ) {
+        throw new ApiError("Choose a valid message and report reason.", 400);
+      }
+
+      const messageRef = reference.collection("messages").doc(body.messageId);
+
+      const reportId = createHash("sha256")
+        .update(JSON.stringify([uid, reference.id, body.messageId]))
+        .digest("hex");
+
+      const reportRef = db.collection("messageReports").doc(reportId);
+      const quotaRef = db.collection("reportLimits").doc(uid);
+
+      await db.runTransaction(async (transaction) => {
+        const [conversation, message, existingReport, quota] =
+          await Promise.all([
+            transaction.get(reference),
+            transaction.get(messageRef),
+            transaction.get(reportRef),
+            transaction.get(quotaRef),
+          ]);
+
+        const conversationData = conversation.data();
+        const messageData = message.data();
+
+        if (
+          !conversationData ||
+          !conversationData.members.includes(uid) ||
+          !conversationData.members.includes(peerId) ||
+          !messageData ||
+          messageData.senderId !== peerId
+        ) {
+          throw new ApiError("You cannot report this message.", 403);
+        }
+
+        if (existingReport.exists) return;
+
+        const now = Timestamp.now();
+        const day = now.toDate().toISOString().slice(0, 10);
+        const previous = quota.data();
+        const count = previous?.day === day ? Number(previous.count ?? 0) : 0;
+
+        if (count >= 10) {
+          throw new ApiError("You’ve reached today’s report limit.", 429);
+        }
+
+        transaction.set(quotaRef, { day, count: count + 1 });
+
+        transaction.set(reportRef, {
+          reporterId: uid,
+          reportedUserId: peerId,
+          conversationId: reference.id,
+          messageId: message.id,
+          messageText: messageData.text,
+          messageCreatedAt: messageData.createdAt,
+          reason: body.reason,
+          status: "open",
+          createdAt: now,
+        });
+      });
+
+      return success({ ok: true });
+    }
 
     if (body.action === "conversation-read") {
       if (!validId(body.lastMessageId)) {
@@ -209,10 +325,28 @@ export async function POST(request: Request) {
     const text = body.text.trim();
 
     await db.runTransaction(async (transaction) => {
-      const [conversation, existingMessage] = await Promise.all([
-        transaction.get(reference),
-        transaction.get(messageRef),
-      ]);
+      const usageRef = db.collection("messageLimits").doc(uid);
+
+      const [conversation, existingMessage, myBlock, theirBlock, usage] =
+        await Promise.all([
+          transaction.get(reference),
+          transaction.get(messageRef),
+          transaction.get(
+            db
+              .collection("users")
+              .doc(uid)
+              .collection("blockedUsers")
+              .doc(peerId),
+          ),
+          transaction.get(
+            db
+              .collection("users")
+              .doc(peerId)
+              .collection("blockedUsers")
+              .doc(uid),
+          ),
+          transaction.get(usageRef),
+        ]);
 
       const data = conversation.data();
 
@@ -232,6 +366,26 @@ export async function POST(request: Request) {
 
         return;
       }
+
+      if (myBlock.exists || theirBlock.exists) {
+        throw new ApiError(
+          "Messaging is unavailable for this conversation.",
+          403,
+        );
+      }
+
+      let nextUsage;
+
+      try {
+        nextUsage = nextMessageUsage(usage.data() ?? {}, Date.now());
+      } catch (error) {
+        throw new ApiError(
+          error instanceof Error ? error.message : "Message limit reached.",
+          429,
+        );
+      }
+
+      transaction.set(usageRef, nextUsage);
 
       const now = Timestamp.now();
 
