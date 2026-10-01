@@ -9,6 +9,7 @@ export type PublicStory = {
   id: string;
   title: string;
   markdown: string;
+  authorId: string;
   authorName: string;
   category: string;
   tags: string[];
@@ -41,6 +42,7 @@ export const getPublicStory = cache(
       id: snapshot.id,
       title: data.title,
       markdown: data.markdown,
+      authorId: typeof data.authorId === "string" ? data.authorId : "",
       authorName:
         typeof data.authorName === "string"
           ? data.authorName

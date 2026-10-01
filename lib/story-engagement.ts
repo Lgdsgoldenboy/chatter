@@ -1,7 +1,5 @@
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
   getCountFromServer,
   getDoc,
@@ -10,10 +8,9 @@ import {
   limit,
   orderBy,
   query,
-  runTransaction,
-  serverTimestamp,
   Timestamp,
 } from "firebase/firestore";
+import { authenticatedRequest } from "@/lib/inbox-client";
 import { getFirebaseAuth } from "@/lib/firebase";
 
 export type StoryComment = {
@@ -78,59 +75,35 @@ export async function loadEngagement(
   };
 }
 
+async function engagementAction(body: Record<string, unknown>) {
+  await authenticatedRequest("/api/engagement", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 export async function setStoryLiked(storyId: string, shouldLike: boolean) {
-  const { db, user } = await getContext();
-
-  if (!user) {
-    throw new Error("Please log in to like a story.");
-  }
-
-  const reference = doc(db, "stories", storyId, "likes", user.uid);
-
-  // Repeated requests for the same state do not create extra likes.
-  await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(reference);
-
-    if (shouldLike && !snapshot.exists()) {
-      transaction.set(reference, {
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    if (!shouldLike && snapshot.exists()) {
-      transaction.delete(reference);
-    }
+  await engagementAction({
+    action: "like",
+    storyId,
+    liked: shouldLike,
   });
 }
 
 export async function postComment(storyId: string, value: string) {
-  const { db, user } = await getContext();
-
-  if (!user) {
-    throw new Error("Please log in to comment.");
-  }
-
-  const text = value.trim();
-
-  if (!text || text.length > 2000) {
-    throw new Error("Write a comment between 1 and 2,000 characters.");
-  }
-
-  await addDoc(collection(db, "stories", storyId, "comments"), {
-    authorId: user.uid,
-    authorName: (user.displayName?.trim() || "Chatter reader").slice(0, 100),
-    text,
-    createdAt: serverTimestamp(),
+  await engagementAction({
+    action: "comment",
+    storyId,
+    commentId: crypto.randomUUID(),
+    text: value,
   });
 }
 
 export async function deleteComment(storyId: string, commentId: string) {
-  const { db, user } = await getContext();
-
-  if (!user) {
-    throw new Error("Please log in to delete your comment.");
-  }
-
-  // Firestore rules verify that this user owns the comment.
-  await deleteDoc(doc(db, "stories", storyId, "comments", commentId));
+  await engagementAction({
+    action: "delete-comment",
+    storyId,
+    commentId,
+  });
 }

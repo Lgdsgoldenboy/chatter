@@ -66,6 +66,17 @@ service cloud.firestore {
           && request.auth.uid == userId;
       }
 
+      function validProfileImage(url) {
+        return url is string
+          && url.size() <= 2048
+          && (
+            url == ''
+            || url.matches(
+              'https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[a-zA-Z0-9/_.,%-]+[.](jpg|jpeg|png|webp)'
+            )
+          );
+      }
+
       function validProfile(data) {
         let interests = data.get('interests', []);
 
@@ -74,7 +85,7 @@ service cloud.firestore {
           ])
           && data.keys().hasOnly([
             'displayName', 'bio', 'location', 'website',
-            'interests', 'updatedAt'
+            'interests', 'updatedAt', 'avatarUrl', 'coverUrl'
           ])
           && data.displayName is string
           && data.displayName.size() >= 2
@@ -96,6 +107,8 @@ service cloud.firestore {
             'Design', 'Personal growth'
           ])
           && interests.toSet().size() == interests.size()
+          && validProfileImage(data.get('avatarUrl', ''))
+          && validProfileImage(data.get('coverUrl', ''))
           && data.updatedAt == request.time;
       }
 
@@ -161,44 +174,24 @@ service cloud.firestore {
 
     match /stories/{storyId}/likes/{userId} {
       allow read: if publishedStory(storyId);
-
-      allow create: if signedIn()
-        && request.auth.uid == userId
-        && publishedStory(storyId)
-        && request.resource.data.keys().hasAll(['createdAt'])
-        && request.resource.data.keys().hasOnly(['createdAt'])
-        && request.resource.data.createdAt == request.time;
-
-      allow delete: if signedIn()
-        && request.auth.uid == userId;
-
-      allow update: if false;
+      allow write: if false;
     }
 
     match /stories/{storyId}/comments/{commentId} {
       allow read: if publishedStory(storyId);
+      allow write: if false;
+    }
 
-      allow create: if signedIn()
-        && publishedStory(storyId)
-        && request.resource.data.keys().hasAll([
-          'authorId', 'authorName', 'text', 'createdAt'
-        ])
-        && request.resource.data.keys().hasOnly([
-          'authorId', 'authorName', 'text', 'createdAt'
-        ])
-        && request.resource.data.authorId == request.auth.uid
-        && request.resource.data.authorName is string
-        && request.resource.data.authorName.size() > 0
-        && request.resource.data.authorName.size() <= 100
-        && request.resource.data.text is string
-        && request.resource.data.text.size() > 0
-        && request.resource.data.text.size() <= 2000
-        && request.resource.data.createdAt == request.time;
+    match /conversations/{conversationId} {
+      allow read, write: if false;
 
-      allow delete: if signedIn()
-        && resource.data.authorId == request.auth.uid;
+      match /messages/{messageId} {
+        allow read, write: if false;
+      }
+    }
 
-      allow update: if false;
+    match /users/{userId}/notifications/{notificationId} {
+      allow read, write: if false;
     }
   }
 }

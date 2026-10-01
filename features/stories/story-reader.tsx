@@ -30,7 +30,16 @@ export default function StoryReader({ story }: { story: PublicStory }) {
           </h1>
 
           <div className="mt-7 flex flex-wrap items-center gap-x-4 gap-y-2">
-            <p className="text-sm font-medium">{story.authorName}</p>
+            {story.authorId ? (
+              <Link
+                href={`/authors/${encodeURIComponent(story.authorId)}`}
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                {story.authorName}
+              </Link>
+            ) : (
+              <p className="text-sm font-medium">{story.authorName}</p>
+            )}
 
             <span className="text-sm text-muted">
               {readingMinutes(story.markdown)} min read

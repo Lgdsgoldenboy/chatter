@@ -403,9 +403,12 @@ export default function StoryList({ mode }: StoryListProps) {
                         {initials || "CW"}
                       </span>
 
-                      <span className="text-sm font-medium">
+                      <Link
+                        href={`/authors/${encodeURIComponent(story.authorId)}`}
+                        className="text-sm font-medium text-primary hover:underline"
+                      >
                         {story.authorName}
-                      </span>
+                      </Link>
 
                       {mine && (
                         <span

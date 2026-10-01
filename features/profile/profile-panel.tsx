@@ -5,7 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { FirebaseError } from "firebase/app";
 import { Globe, MapPin } from "lucide-react";
+import ProfileImage from "@/components/ui/profile-image";
 import ThemeSelector from "@/components/ui/theme-selector";
+import ProfileImageUpload from "@/features/profile/profile-image-upload";
 import ReadingHistorySettings from "@/features/profile/reading-history-settings";
 import { storyCategories } from "@/lib/stories";
 import {
@@ -51,6 +53,11 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
   const [message, setMessage] = useState("");
 
   const busyRef = useRef(false);
+
+  function handleImageBusy(uploading: boolean) {
+    busyRef.current = uploading;
+    setBusy(uploading);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -187,14 +194,20 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
       <section className="mx-auto max-w-4xl px-5 py-10 sm:px-8 lg:py-14">
         <p className="eyebrow mb-7">Your profile</p>
 
+        <ProfileImage
+          src={details.coverUrl}
+          alt=""
+          cover
+          className="mb-6 aspect-[3/1] w-full"
+        />
+
         <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
-          <div
-            aria-hidden="true"
-            className="flex size-24 shrink-0 items-center justify-center
-              rounded-full bg-primary font-serif text-3xl text-primary-foreground"
-          >
-            {initials}
-          </div>
+          <ProfileImage
+            src={details.avatarUrl}
+            alt={`${details.displayName || "Your"} profile picture`}
+            fallback={initials}
+            className="size-24 font-serif text-3xl"
+          />
 
           <div className="min-w-0 flex-1">
             <h1 className="break-words text-4xl tracking-tight sm:text-5xl">
@@ -294,6 +307,23 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
       <form onSubmit={handleSave} className="mt-9">
         <fieldset disabled={busy} className="space-y-6">
           <legend className="sr-only">Profile details</legend>
+
+          <ProfileImageUpload
+            label="Profile picture"
+            value={form.avatarUrl}
+            disabled={busy}
+            onChange={(url) => changeField("avatarUrl", url)}
+            onBusyChange={handleImageBusy}
+          />
+
+          <ProfileImageUpload
+            label="Profile cover"
+            value={form.coverUrl}
+            cover
+            disabled={busy}
+            onChange={(url) => changeField("coverUrl", url)}
+            onBusyChange={handleImageBusy}
+          />
 
           <div>
             <label htmlFor="profile-name" className="form-label">
