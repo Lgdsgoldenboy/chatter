@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { FirebaseError } from "firebase/app";
 import { onAuthStateChanged } from "firebase/auth";
 import MarkdownContent from "@/features/stories/markdown-content";
+import MediaManager from "@/features/stories/media-manager";
+import MediaUpload from "@/features/stories/media-upload";
 import { getFirebaseAuth } from "@/lib/firebase";
 import {
   readRecovery,
@@ -47,6 +49,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   const savedIdRef = useRef<string | null>(storyId ?? null);
   const editorUserRef = useRef<string | null>(null);
   const recoveryKeyRef = useRef<string | null>(null);
+  const uploadingRef = useRef(false);
 
   const [title, setTitle] = useState("");
   const [markdown, setMarkdown] = useState("");
@@ -60,6 +63,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pending, setPending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -149,7 +153,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   }, [storyId]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !uploading) return;
 
     function warnBeforeLeaving(event: BeforeUnloadEvent) {
       event.preventDefault();
@@ -161,7 +165,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     return () => {
       window.removeEventListener("beforeunload", warnBeforeLeaving);
     };
-  }, [dirty]);
+  }, [dirty, uploading]);
 
   function changeDraft(patch: Partial<RecoveryDraft>) {
     if (savingRef.current || recovery) return;
@@ -279,7 +283,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   }
 
   async function handleSave(nextStatus: StoryStatus) {
-    if (savingRef.current || recovery) return;
+    if (savingRef.current || uploadingRef.current || recovery) return;
 
     const expectedUserId = editorUserRef.current;
 
@@ -386,7 +390,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           {status === "draft" && (
             <button
               type="button"
-              disabled={pending || recovery !== null}
+              disabled={pending || uploading || recovery !== null}
               onClick={() => handleSave("draft")}
               className="button-secondary"
             >
@@ -396,7 +400,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
 
           <button
             type="button"
-            disabled={pending || recovery !== null}
+            disabled={pending || uploading || recovery !== null}
             onClick={() => handleSave("published")}
             className="button-primary"
           >
@@ -474,8 +478,31 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
         </p>
       )}
 
+      <MediaUpload
+        disabled={pending || recovery !== null || markdown.length > 98000}
+        onBusyChange={(busy) => {
+          uploadingRef.current = busy;
+          setUploading(busy);
+        }}
+        onInsert={(mediaMarkdown) => {
+          changeDraft({ markdown: markdown + mediaMarkdown });
+          setPreview(false);
+        }}
+      />
+
+      <MediaManager
+        disabled={pending || uploading || dirty || recovery !== null}
+        markdown={markdown}
+      />
+
+      {dirty && (
+        <p className="mt-2 text-sm text-muted">
+          Save your changes before managing uploaded files.
+        </p>
+      )}
+
       <fieldset
-        disabled={pending || recovery !== null}
+        disabled={pending || uploading || recovery !== null}
         className="mt-8 min-w-0"
       >
         <legend className="sr-only">Story details</legend>

@@ -45,6 +45,51 @@ export default function MarkdownContent({ markdown }: MarkdownContentProps) {
       skipHtml
       components={{
         a({ href, children, title }) {
+          let uploadedVideo = false;
+
+          try {
+            const url = new URL(href ?? "");
+
+            uploadedVideo =
+              url.protocol === "https:" &&
+              url.hostname === "res.cloudinary.com" &&
+              !url.username &&
+              !url.password &&
+              !url.port &&
+              url.pathname.includes("/video/upload/") &&
+              /\.(mp4|webm)$/i.test(url.pathname);
+          } catch {
+            uploadedVideo = false;
+          }
+
+          if (uploadedVideo) {
+            return (
+              <span className="my-6 block">
+                <video
+                  src={href}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label={
+                    typeof children === "string" ? children : "Story video"
+                  }
+                  className="w-full rounded-xl border border-border bg-black"
+                >
+                  Your browser does not support this video.
+                </video>
+
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block text-sm"
+                >
+                  Open video
+                </a>
+              </span>
+            );
+          }
+
           const videoId = href ? getYouTubeVideoId(href) : null;
 
           if (videoId) {
