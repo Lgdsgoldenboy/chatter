@@ -13,11 +13,13 @@ import {
   FileText,
   House,
   LogOut,
+  Mail,
   Menu,
   PenLine,
   Settings,
   X,
 } from "lucide-react";
+import AccountAvatar from "@/features/profile/account-avatar";
 import ThemeSelector from "@/components/ui/theme-selector";
 async function loadFirebaseAuth() {
   const { getFirebaseAuth } = await import("@/lib/firebase");
@@ -26,6 +28,7 @@ async function loadFirebaseAuth() {
 
 const navigation = [
   { label: "Feed", href: "/feed", icon: House, ready: true },
+  { label: "Inbox", href: "/inbox", icon: Mail, ready: true },
   {
     label: "Write a story",
     href: "/write",
@@ -187,13 +190,12 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
             className="flex min-h-11 items-center gap-3 rounded-md"
           >
             <span className="hidden text-sm font-medium sm:block">{name}</span>
-            <span
-              className="flex size-10 items-center justify-center
-              rounded-full bg-primary text-sm font-semibold text-primary-foreground"
-            >
-              <span aria-hidden="true">{initials}</span>
-              <span className="sr-only">Your account</span>
-            </span>
+            <AccountAvatar
+              key={session.user.uid}
+              userId={session.user.uid}
+              initials={initials}
+            />
+            <span className="sr-only">Your account</span>
           </Link>
         </div>
       </header>

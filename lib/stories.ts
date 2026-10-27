@@ -8,6 +8,7 @@ import {
   updateDoc,
 } from "firebase/firestore";
 import { getFirebaseAuth } from "@/lib/firebase";
+import { normalizeTag, readStoryTags } from "@/lib/story-tags";
 
 export const storyCategories = [
   "Literature",
@@ -25,6 +26,7 @@ export type StoryInput = {
   markdown: string;
   category: StoryCategory;
   status: StoryStatus;
+  tags: string[];
 };
 
 export type EditableStory = StoryInput & {
@@ -72,14 +74,30 @@ export async function loadOwnStory(id: string): Promise<EditableStory> {
     markdown: data.markdown,
     category: data.category,
     status: data.status,
+    tags: readStoryTags(data.tags),
   };
 }
 
 export async function saveStory(
   id: string | null,
   input: StoryInput,
+  expectedUserId?: string,
 ): Promise<string> {
   const { db, user } = await getStoryContext();
+
+  if (expectedUserId && user.uid !== expectedUserId) {
+    throw new Error("Your account changed. Refresh before saving.");
+  }
+
+  if (
+    !Array.isArray(input.tags) ||
+    input.tags.length > 5 ||
+    input.tags.some((tag) => typeof tag !== "string")
+  ) {
+    throw new Error("Add up to five valid tags.");
+  }
+
+  const tags = [...new Set(input.tags.map(normalizeTag))];
 
   const title = input.title.trim();
 
@@ -98,6 +116,7 @@ export async function saveStory(
   const content = {
     ...input,
     title,
+    tags,
     updatedAt: serverTimestamp(),
   };
 

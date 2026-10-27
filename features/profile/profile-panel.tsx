@@ -5,7 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { FirebaseError } from "firebase/app";
 import { Globe, MapPin } from "lucide-react";
+import ProfileImage from "@/components/ui/profile-image";
 import ThemeSelector from "@/components/ui/theme-selector";
+import FollowControls from "@/features/profile/follow-controls";
+import ProfileImageUpload from "@/features/profile/profile-image-upload";
+import ReadingHistorySettings from "@/features/profile/reading-history-settings";
+import StatusPanel from "@/features/profile/status-panel";
+import { storyCategories } from "@/lib/stories";
 import {
   loadMyProfile,
   saveMyProfile,
@@ -50,6 +56,11 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
 
   const busyRef = useRef(false);
 
+  function handleImageBusy(uploading: boolean) {
+    busyRef.current = uploading;
+    setBusy(uploading);
+  }
+
   useEffect(() => {
     let cancelled = false;
 
@@ -78,7 +89,10 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
     };
   }, []);
 
-  function changeField(field: keyof ProfileDetails, value: string) {
+  function changeField(
+    field: Exclude<keyof ProfileDetails, "interests">,
+    value: string,
+  ) {
     setForm((current) => (current ? { ...current, [field]: value } : current));
     setMessage("");
     setError("");
@@ -182,19 +196,27 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
       <section className="mx-auto max-w-4xl px-5 py-10 sm:px-8 lg:py-14">
         <p className="eyebrow mb-7">Your profile</p>
 
+        <ProfileImage
+          src={details.coverUrl}
+          alt=""
+          cover
+          className="mb-6 aspect-[3/1] w-full"
+        />
+
         <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
-          <div
-            aria-hidden="true"
-            className="flex size-24 shrink-0 items-center justify-center
-              rounded-full bg-primary font-serif text-3xl text-primary-foreground"
-          >
-            {initials}
-          </div>
+          <ProfileImage
+            src={details.avatarUrl}
+            alt={`${details.displayName || "Your"} profile picture`}
+            fallback={initials}
+            className="size-24 font-serif text-3xl"
+          />
 
           <div className="min-w-0 flex-1">
             <h1 className="break-words text-4xl tracking-tight sm:text-5xl">
               {details.displayName || "Chatter writer"}
             </h1>
+
+            <FollowControls />
 
             <p
               className="mt-5 whitespace-pre-wrap break-words
@@ -230,6 +252,8 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
             Edit profile
           </Link>
         </div>
+
+        <StatusPanel />
 
         <div className="mt-12 border-t border-border pt-8">
           <h2 className="text-3xl">Your words on Chatter</h2>
@@ -289,6 +313,23 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
       <form onSubmit={handleSave} className="mt-9">
         <fieldset disabled={busy} className="space-y-6">
           <legend className="sr-only">Profile details</legend>
+
+          <ProfileImageUpload
+            label="Profile picture"
+            value={form.avatarUrl}
+            disabled={busy}
+            onChange={(url) => changeField("avatarUrl", url)}
+            onBusyChange={handleImageBusy}
+          />
+
+          <ProfileImageUpload
+            label="Profile cover"
+            value={form.coverUrl}
+            cover
+            disabled={busy}
+            onChange={(url) => changeField("coverUrl", url)}
+            onBusyChange={handleImageBusy}
+          />
 
           <div>
             <label htmlFor="profile-name" className="form-label">
@@ -358,6 +399,64 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
             />
           </div>
 
+          <fieldset aria-describedby="reading-interests-help">
+            <legend className="text-xl font-medium">Reading interests</legend>
+
+            <p id="reading-interests-help" className="mt-2 text-sm text-muted">
+              Choose topics you enjoy. Matching stories will appear first in
+              your For you feed. Leave everything unchecked to see the latest
+              stories.
+            </p>
+
+            <div className="mt-4 flex flex-wrap gap-3">
+              {storyCategories.map((interest) => {
+                const selected = form.interests.includes(interest);
+
+                return (
+                  <label
+                    key={interest}
+                    className={`flex min-h-11 cursor-pointer items-center gap-3
+                      rounded-md border px-4 py-3 text-sm ${
+                        selected
+                          ? "border-primary bg-surface-muted text-primary"
+                          : "border-border"
+                      }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      className="size-4 accent-primary"
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+
+                        setForm((current) => {
+                          if (!current) return current;
+
+                          return {
+                            ...current,
+                            interests: checked
+                              ? storyCategories.filter(
+                                  (category) =>
+                                    category === interest ||
+                                    current.interests.includes(category),
+                                )
+                              : current.interests.filter(
+                                  (category) => category !== interest,
+                                ),
+                          };
+                        });
+
+                        setMessage("");
+                        setError("");
+                      }}
+                    />
+                    {interest}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+
           <div className="flex flex-wrap gap-3 border-t border-border pt-6">
             <button type="submit" disabled={busy} className="button-primary">
               {busy ? "Please wait…" : "Save changes"}
@@ -377,6 +476,8 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
           </div>
         </fieldset>
       </form>
+
+      <ReadingHistorySettings />
 
       <section
         aria-labelledby="account-security"

@@ -1,3 +1,4 @@
+import Image from "next/image";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -44,7 +45,73 @@ export default function MarkdownContent({ markdown }: MarkdownContentProps) {
       remarkPlugins={[remarkGfm]}
       skipHtml
       components={{
+        img({ src, alt, title }) {
+          if (typeof src !== "string" || !src) return null;
+
+          return (
+            <span
+              className="relative my-6 block aspect-[4/3] w-full
+        overflow-hidden rounded-xl border border-border bg-surface-muted"
+            >
+              <Image
+                src={src}
+                alt={alt ?? ""}
+                title={title}
+                fill
+                unoptimized
+                loading="lazy"
+                sizes="(max-width: 768px) 100vw, 704px"
+                className="object-contain"
+              />
+            </span>
+          );
+        },
         a({ href, children, title }) {
+          let uploadedVideo = false;
+
+          try {
+            const url = new URL(href ?? "");
+
+            uploadedVideo =
+              url.protocol === "https:" &&
+              url.hostname === "res.cloudinary.com" &&
+              !url.username &&
+              !url.password &&
+              !url.port &&
+              url.pathname.includes("/video/upload/") &&
+              /\.(mp4|webm)$/i.test(url.pathname);
+          } catch {
+            uploadedVideo = false;
+          }
+
+          if (uploadedVideo) {
+            return (
+              <span className="my-6 block">
+                <video
+                  src={href}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label={
+                    typeof children === "string" ? children : "Story video"
+                  }
+                  className="w-full rounded-xl border border-border bg-black"
+                >
+                  Your browser does not support this video.
+                </video>
+
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block text-sm"
+                >
+                  Open video
+                </a>
+              </span>
+            );
+          }
+
           const videoId = href ? getYouTubeVideoId(href) : null;
 
           if (videoId) {

@@ -13,6 +13,22 @@ service cloud.firestore {
       ).data.status == 'published';
     }
 
+    function validTag(tag) {
+      return tag is string
+        && tag.matches('^[a-z0-9][a-z0-9-]{0,29}$');
+    }
+
+    function validTags(tags) {
+      return tags is list
+        && tags.size() <= 5
+        && tags.toSet().size() == tags.size()
+        && (tags.size() < 1 || validTag(tags[0]))
+        && (tags.size() < 2 || validTag(tags[1]))
+        && (tags.size() < 3 || validTag(tags[2]))
+        && (tags.size() < 4 || validTag(tags[3]))
+        && (tags.size() < 5 || validTag(tags[4]));
+    }
+
     function validStory(data) {
       return data.keys().hasAll([
           'authorId', 'authorName', 'title', 'markdown',
@@ -20,7 +36,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'authorId', 'authorName', 'title', 'markdown',
-          'category', 'status', 'createdAt', 'updatedAt'
+          'category', 'status', 'createdAt', 'updatedAt', 'tags'
         ])
         && data.authorId is string
         && data.authorName is string
@@ -40,7 +56,8 @@ service cloud.firestore {
           || data.markdown.size() > 0
         )
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && validTags(data.get('tags', []));
     }
 
     match /users/{userId} {
@@ -49,12 +66,26 @@ service cloud.firestore {
           && request.auth.uid == userId;
       }
 
+      function validProfileImage(url) {
+        return url is string
+          && url.size() <= 2048
+          && (
+            url == ''
+            || url.matches(
+              'https://res[.]cloudinary[.]com/[a-zA-Z0-9_-]+/image/upload/[a-zA-Z0-9/_.,%-]+[.](jpg|jpeg|png|webp)'
+            )
+          );
+      }
+
       function validProfile(data) {
+        let interests = data.get('interests', []);
+
         return data.keys().hasAll([
             'displayName', 'bio', 'location', 'website', 'updatedAt'
           ])
           && data.keys().hasOnly([
-            'displayName', 'bio', 'location', 'website', 'updatedAt'
+            'displayName', 'bio', 'location', 'website',
+            'interests', 'updatedAt', 'avatarUrl', 'coverUrl'
           ])
           && data.displayName is string
           && data.displayName.size() >= 2
@@ -69,6 +100,15 @@ service cloud.firestore {
             data.website == ''
             || data.website.matches('https?://.*')
           )
+          && interests is list
+          && interests.size() <= 5
+          && interests.hasOnly([
+            'Literature', 'Technology', 'Culture',
+            'Design', 'Personal growth'
+          ])
+          && interests.toSet().size() == interests.size()
+          && validProfileImage(data.get('avatarUrl', ''))
+          && validProfileImage(data.get('coverUrl', ''))
           && data.updatedAt == request.time;
       }
 
@@ -125,46 +165,75 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    match /stories/{storyId}/likes/{userId} {
-      allow read: if publishedStory(storyId);
-
-      allow create: if signedIn()
-        && request.auth.uid == userId
-        && publishedStory(storyId)
-        && request.resource.data.keys().hasAll(['createdAt'])
-        && request.resource.data.keys().hasOnly(['createdAt'])
-        && request.resource.data.createdAt == request.time;
-
-      allow delete: if signedIn()
+    match /users/{userId}/readingHistory/recent {
+      allow get, delete: if signedIn()
         && request.auth.uid == userId;
 
-      allow update: if false;
+      allow list, create, update: if false;
+    }
+
+    match /stories/{storyId}/likes/{userId} {
+      allow read: if publishedStory(storyId);
+      allow write: if false;
     }
 
     match /stories/{storyId}/comments/{commentId} {
       allow read: if publishedStory(storyId);
-
-      allow create: if signedIn()
-        && publishedStory(storyId)
-        && request.resource.data.keys().hasAll([
-          'authorId', 'authorName', 'text', 'createdAt'
-        ])
-        && request.resource.data.keys().hasOnly([
-          'authorId', 'authorName', 'text', 'createdAt'
-        ])
-        && request.resource.data.authorId == request.auth.uid
-        && request.resource.data.authorName is string
-        && request.resource.data.authorName.size() > 0
-        && request.resource.data.authorName.size() <= 100
-        && request.resource.data.text is string
-        && request.resource.data.text.size() > 0
-        && request.resource.data.text.size() <= 2000
-        && request.resource.data.createdAt == request.time;
-
-      allow delete: if signedIn()
-        && resource.data.authorId == request.auth.uid;
-
-      allow update: if false;
+      allow write: if false;
     }
+
+    match /conversations/{conversationId} {
+      allow read, write: if false;
+
+      match /messages/{messageId} {
+        allow read, write: if false;
+      }
+    }
+
+    match /users/{userId}/followers/{otherUserId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/following/{otherUserId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/notifications/{notificationId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/blockedUsers/{blockedUserId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/statuses/{statusId} {
+      allow read, write: if false;
+    }
+
+    match /statusLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /statusMediaLifecycle/{mediaId} {
+      allow read, write: if false;
+    }
+
+    match /inboxKeyBackups/{userId} {
+      allow read, write: if false;
+    }
+
+    match /messageLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /reportLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /messageReports/{reportId} {
+      allow read, write: if false;
+    }
+
+    
   }
 }

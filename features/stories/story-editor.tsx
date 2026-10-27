@@ -4,7 +4,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { FirebaseError } from "firebase/app";
+import { onAuthStateChanged } from "firebase/auth";
 import MarkdownContent from "@/features/stories/markdown-content";
+import MediaManager from "@/features/stories/media-manager";
+import MediaUpload from "@/features/stories/media-upload";
+import { getFirebaseAuth } from "@/lib/firebase";
+import {
+  readRecovery,
+  recoveryKey,
+  removeRecovery,
+  writeRecovery,
+} from "@/lib/draft-recovery";
+import type { RecoveryDraft } from "@/lib/draft-recovery";
+import { parseTagsInput } from "@/lib/story-tags";
 import { loadOwnStory, saveStory, storyCategories } from "@/lib/stories";
 import type { StoryCategory, StoryStatus } from "@/lib/stories";
 
@@ -35,35 +47,93 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const savingRef = useRef(false);
   const savedIdRef = useRef<string | null>(storyId ?? null);
+  const editorUserRef = useRef<string | null>(null);
+  const recoveryKeyRef = useRef<string | null>(null);
+  const uploadingRef = useRef(false);
 
   const [title, setTitle] = useState("");
   const [markdown, setMarkdown] = useState("");
   const [category, setCategory] = useState<StoryCategory>("Literature");
+  const [tagsText, setTagsText] = useState("");
   const [status, setStatus] = useState<StoryStatus>("draft");
+  const [recovery, setRecovery] = useState<RecoveryDraft | null>(null);
+  const [recoveryWarning, setRecoveryWarning] = useState("");
 
   const [preview, setPreview] = useState(false);
-  const [loading, setLoading] = useState(Boolean(storyId));
+  const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [pending, setPending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
-    if (!storyId) return;
-
     let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
 
     async function load() {
       try {
-        const story = await loadOwnStory(storyId!);
+        const auth = getFirebaseAuth();
+        await auth.authStateReady();
 
         if (cancelled) return;
 
-        setTitle(story.title);
-        setMarkdown(story.markdown);
-        setCategory(story.category);
-        setStatus(story.status);
+        const user = auth.currentUser;
+
+        if (!user) {
+          throw new Error("Please log in before editing stories.");
+        }
+
+        const userId = user.uid;
+        editorUserRef.current = userId;
+
+        unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+          if (!cancelled && currentUser?.uid !== userId) {
+            window.location.reload();
+          }
+        });
+
+        const story = storyId ? await loadOwnStory(storyId) : null;
+
+        if (cancelled || auth.currentUser?.uid !== userId) return;
+
+        const initial: RecoveryDraft = {
+          title: story?.title ?? "",
+          markdown: story?.markdown ?? "",
+          category: story?.category ?? "Literature",
+          tagsText: story?.tags.join(", ") ?? "",
+        };
+
+        setTitle(initial.title);
+        setMarkdown(initial.markdown);
+        setCategory(initial.category);
+        setTagsText(initial.tagsText);
+        setStatus(story?.status ?? "draft");
+
+        const key = recoveryKey(userId, storyId);
+        recoveryKeyRef.current = key;
+
+        try {
+          const saved = readRecovery(key);
+
+          const differs =
+            saved !== null &&
+            (saved.title !== initial.title ||
+              saved.markdown !== initial.markdown ||
+              saved.category !== initial.category ||
+              saved.tagsText !== initial.tagsText);
+
+          if (differs) {
+            setRecovery(saved);
+          } else if (saved) {
+            removeRecovery(key);
+          }
+        } catch {
+          setRecoveryWarning(
+            "We couldn’t read a recovery copy in this tab. Save your work to Firebase regularly.",
+          );
+        }
       } catch (loadError) {
         if (cancelled) return;
 
@@ -78,11 +148,12 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
 
     return () => {
       cancelled = true;
+      unsubscribe?.();
     };
   }, [storyId]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !uploading) return;
 
     function warnBeforeLeaving(event: BeforeUnloadEvent) {
       event.preventDefault();
@@ -94,12 +165,89 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     return () => {
       window.removeEventListener("beforeunload", warnBeforeLeaving);
     };
-  }, [dirty]);
+  }, [dirty, uploading]);
 
-  function markChanged() {
+  function changeDraft(patch: Partial<RecoveryDraft>) {
+    if (savingRef.current || recovery) return;
+
+    if (
+      !editorUserRef.current ||
+      getFirebaseAuth().currentUser?.uid !== editorUserRef.current
+    ) {
+      setError("Your account changed. Refresh before continuing.");
+      return;
+    }
+
+    const next: RecoveryDraft = {
+      title,
+      markdown,
+      category,
+      tagsText,
+      ...patch,
+    };
+
+    if (
+      next.title.length > 160 ||
+      next.markdown.length > 100000 ||
+      next.tagsText.length > 200
+    ) {
+      setError("This change exceeds the editor’s character limit.");
+      return;
+    }
+
+    setTitle(next.title);
+    setMarkdown(next.markdown);
+    setCategory(next.category);
+    setTagsText(next.tagsText);
     setDirty(true);
     setMessage("");
     setError("");
+
+    try {
+      const key = recoveryKeyRef.current;
+
+      if (!key) throw new Error("Recovery is not ready.");
+
+      writeRecovery(key, next);
+      setRecoveryWarning("");
+    } catch {
+      setRecoveryWarning(
+        "This tab couldn’t update its recovery copy. Save to Firebase before leaving.",
+      );
+    }
+  }
+
+  function restoreDraft() {
+    if (!recovery) return;
+
+    if (getFirebaseAuth().currentUser?.uid !== editorUserRef.current) {
+      setError("Your account changed. Refresh before continuing.");
+      return;
+    }
+
+    setTitle(recovery.title);
+    setMarkdown(recovery.markdown);
+    setCategory(recovery.category);
+    setTagsText(recovery.tagsText);
+    setRecovery(null);
+    setDirty(true);
+    setError("");
+    setMessage("Recovered your writing. Save it when you’re ready.");
+  }
+
+  function discardRecovery() {
+    try {
+      const key = recoveryKeyRef.current;
+
+      if (key) removeRecovery(key);
+
+      setRecovery(null);
+      setRecoveryWarning("");
+    } catch {
+      setRecoveryWarning(
+        "We couldn’t remove the recovery copy. Please try again.",
+      );
+    }
   }
 
   function insertMarkdown(before: string, after = "", placeholder = "text") {
@@ -111,15 +259,19 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     const end = textarea.selectionEnd;
     const selected = markdown.slice(start, end) || placeholder;
 
-    setMarkdown(
+    const nextMarkdown =
       markdown.slice(0, start) +
-        before +
-        selected +
-        after +
-        markdown.slice(end),
-    );
+      before +
+      selected +
+      after +
+      markdown.slice(end);
 
-    markChanged();
+    if (nextMarkdown.length > 100000) {
+      setError("This insertion exceeds the editor’s character limit.");
+      return;
+    }
+
+    changeDraft({ markdown: nextMarkdown });
 
     requestAnimationFrame(() => {
       textarea.focus();
@@ -131,7 +283,17 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
   }
 
   async function handleSave(nextStatus: StoryStatus) {
-    if (savingRef.current) return;
+    if (savingRef.current || uploadingRef.current || recovery) return;
+
+    const expectedUserId = editorUserRef.current;
+
+    if (
+      !expectedUserId ||
+      getFirebaseAuth().currentUser?.uid !== expectedUserId
+    ) {
+      setError("Your account changed. Refresh before saving.");
+      return;
+    }
 
     savingRef.current = true;
     setPending(true);
@@ -141,16 +303,34 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
     try {
       const wasNew = !savedIdRef.current;
 
-      const id = await saveStory(savedIdRef.current, {
-        title,
-        markdown,
-        category,
-        status: nextStatus,
-      });
+      const id = await saveStory(
+        savedIdRef.current,
+        {
+          title,
+          markdown,
+          category,
+          status: nextStatus,
+          tags: parseTagsInput(tagsText),
+        },
+        expectedUserId,
+      );
+
+      try {
+        const key = recoveryKeyRef.current;
+
+        if (key) removeRecovery(key);
+
+        setRecoveryWarning("");
+      } catch {
+        setRecoveryWarning(
+          "Your story was saved, but this tab couldn’t remove its recovery copy.",
+        );
+      }
 
       savedIdRef.current = id;
       setStatus(nextStatus);
       setDirty(false);
+      setRecovery(null);
       setMessage(
         nextStatus === "published"
           ? "Your story is published."
@@ -210,7 +390,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           {status === "draft" && (
             <button
               type="button"
-              disabled={pending}
+              disabled={pending || uploading || recovery !== null}
               onClick={() => handleSave("draft")}
               className="button-secondary"
             >
@@ -220,7 +400,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
 
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || uploading || recovery !== null}
             onClick={() => handleSave("published")}
             className="button-primary"
           >
@@ -232,6 +412,51 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           </button>
         </div>
       </div>
+
+      {recovery && (
+        <section
+          aria-labelledby="draft-recovery-heading"
+          className="mt-6 rounded-md border border-border bg-surface-muted p-5"
+        >
+          <h2 id="draft-recovery-heading" className="text-xl">
+            Recover unsaved writing?
+          </h2>
+
+          <p className="mt-2 text-sm text-muted">
+            This tab contains a different copy of your writing. Restore it into
+            the editor or discard it and keep the saved version. Restoring does
+            not publish or save anything to Firebase.
+          </p>
+
+          <p className="mt-3 break-words text-sm font-medium">
+            {recovery.title || "Untitled story"}
+          </p>
+
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={restoreDraft}
+              className="button-primary"
+            >
+              Restore writing
+            </button>
+
+            <button
+              type="button"
+              onClick={discardRecovery}
+              className="button-secondary"
+            >
+              Discard recovery copy
+            </button>
+          </div>
+        </section>
+      )}
+
+      {recoveryWarning && (
+        <p role="status" className="mt-4 text-sm text-danger">
+          {recoveryWarning}
+        </p>
+      )}
 
       {error && (
         <p
@@ -253,7 +478,33 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
         </p>
       )}
 
-      <fieldset disabled={pending} className="mt-8 min-w-0">
+      <MediaUpload
+        disabled={pending || recovery !== null || markdown.length > 98000}
+        onBusyChange={(busy) => {
+          uploadingRef.current = busy;
+          setUploading(busy);
+        }}
+        onInsert={(mediaMarkdown) => {
+          changeDraft({ markdown: markdown + mediaMarkdown });
+          setPreview(false);
+        }}
+      />
+
+      <MediaManager
+        disabled={pending || uploading || dirty || recovery !== null}
+        markdown={markdown}
+      />
+
+      {dirty && (
+        <p className="mt-2 text-sm text-muted">
+          Save your changes before managing uploaded files.
+        </p>
+      )}
+
+      <fieldset
+        disabled={pending || uploading || recovery !== null}
+        className="mt-8 min-w-0"
+      >
         <legend className="sr-only">Story details</legend>
 
         <label htmlFor="story-title" className="form-label">
@@ -263,10 +514,7 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           id="story-title"
           value={title}
           maxLength={160}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            markChanged();
-          }}
+          onChange={(event) => changeDraft({ title: event.target.value })}
           placeholder="Every story starts somewhere"
           className="form-input font-serif text-2xl sm:text-3xl"
         />
@@ -278,10 +526,11 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
           <select
             id="story-category"
             value={category}
-            onChange={(event) => {
-              setCategory(event.target.value as StoryCategory);
-              markChanged();
-            }}
+            onChange={(event) =>
+              changeDraft({
+                category: event.target.value as StoryCategory,
+              })
+            }
             className="form-input"
           >
             {storyCategories.map((item) => (
@@ -290,6 +539,29 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="mt-6">
+          <label htmlFor="story-tags" className="form-label">
+            Tags
+          </label>
+
+          <input
+            id="story-tags"
+            value={tagsText}
+            onChange={(event) => changeDraft({ tagsText: event.target.value })}
+            maxLength={200}
+            placeholder="poetry, faith, personal-growth"
+            aria-describedby="story-tags-help"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="form-input"
+          />
+
+          <p id="story-tags-help" className="mt-2 text-sm text-muted">
+            Add up to five tags, separated by commas. Each tag can contain 1–30
+            letters, numbers, or hyphens. Spaces become hyphens.
+          </p>
         </div>
 
         <div
@@ -415,10 +687,9 @@ export default function StoryEditor({ storyId }: StoryEditorProps) {
                 aria-describedby="story-media-help"
                 value={markdown}
                 maxLength={100000}
-                onChange={(event) => {
-                  setMarkdown(event.target.value);
-                  markChanged();
-                }}
+                onChange={(event) =>
+                  changeDraft({ markdown: event.target.value })
+                }
                 placeholder={
                   "Start with a thought…\n\nUse **bold**, *italic*, and ## headings."
                 }

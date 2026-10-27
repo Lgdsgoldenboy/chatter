@@ -1,0 +1,308 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { authenticatedRequest } from "@/lib/inbox-client";
+import { getFirebaseAuth } from "@/lib/firebase";
+import {
+  clearInboxKeys,
+  createInboxKeys,
+  unlockInboxKeys,
+} from "@/lib/inbox-keys";
+import type { InboxKeyBackup } from "@/lib/inbox-keys";
+
+type PendingSetup = {
+  backup: InboxKeyBackup;
+  recoveryCode: string;
+};
+
+export default function InboxKeySetup() {
+  const [backup, setBackup] = useState<InboxKeyBackup | null>(null);
+  const [pending, setPending] = useState<PendingSetup | null>(null);
+  const [code, setCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const mounted = useRef(false);
+  const locked = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+
+    async function load() {
+      try {
+        const result = await authenticatedRequest<{
+          backup: InboxKeyBackup | null;
+        }>("/api/inbox/keys");
+
+        if (active) {
+          setBackup(result.backup);
+          setReady(true);
+        }
+      } catch (failure) {
+        if (active) {
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : "Couldn’t load key settings.",
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    void load();
+
+    return () => {
+      active = false;
+      mounted.current = false;
+    };
+  }, []);
+
+  async function beginSetup() {
+    if (locked.current || !ready || backup) return;
+
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const auth = getFirebaseAuth();
+      await auth.authStateReady();
+
+      const userId = auth.currentUser?.uid;
+      if (!userId) throw new Error("Please log in again.");
+
+      const created = await createInboxKeys(userId);
+
+      try {
+        if (!mounted.current) return;
+
+        if (auth.currentUser?.uid !== userId) {
+          throw new Error("Your account changed. Refresh the page.");
+        }
+
+        setPending({
+          backup: created.backup,
+          recoveryCode: created.recoveryCode,
+        });
+        setCode("");
+      } finally {
+        clearInboxKeys(created.keys);
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : "Couldn’t create messaging keys.",
+        );
+      }
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function saveSetup() {
+    if (locked.current || !pending || code.trim() !== pending.recoveryCode) {
+      return;
+    }
+
+    locked.current = true;
+    setBusy(true);
+    setError("");
+
+    try {
+      await authenticatedRequest("/api/inbox/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pending.backup),
+      });
+
+      if (!mounted.current) return;
+
+      setBackup(pending.backup);
+      setPending(null);
+      setCode("");
+      setNotice("Encrypted key backup saved.");
+    } catch (failure) {
+      if (mounted.current) {
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : "Couldn’t save the backup.",
+        );
+      }
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function verifyRecovery() {
+    if (locked.current || !backup || !code.trim()) return;
+
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const auth = getFirebaseAuth();
+      await auth.authStateReady();
+
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please log in again.");
+
+      const keys = await unlockInboxKeys(uid, backup, code);
+
+      try {
+        if (!mounted.current) return;
+
+        if (auth.currentUser?.uid !== uid) {
+          throw new Error("Your account changed. Refresh the page.");
+        }
+
+        setCode("");
+        setNotice("Recovery verified. Your messaging keys were restored.");
+      } finally {
+        clearInboxKeys(keys);
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : "Couldn’t verify recovery.",
+        );
+      }
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-border bg-surface p-5">
+      <h2 className="text-2xl">Messaging key setup</h2>
+
+      <p className="mt-3 text-sm text-muted">
+        Prepare a recovery backup for encrypted messaging. Message encryption is
+        not enabled yet.
+      </p>
+
+      {loading && (
+        <p role="status" className="mt-4">
+          Loading key settings…
+        </p>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-4 text-sm text-danger">
+          {error}
+        </p>
+      )}
+
+      {notice && (
+        <p role="status" className="mt-4 text-sm text-primary">
+          {notice}
+        </p>
+      )}
+
+      {ready && !backup && !pending && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void beginSetup()}
+          className="button-primary mt-5"
+        >
+          {busy ? "Creating keys…" : "Create messaging keys"}
+        </button>
+      )}
+
+      {pending && (
+        <form
+          className="mt-5 space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveSetup();
+          }}
+        >
+          <p className="text-sm">
+            Save this recovery code in your password manager before continuing.
+            Chatter cannot recover it for you.
+          </p>
+
+          <code className="block select-all break-all rounded-md bg-surface-muted p-4">
+            {pending.recoveryCode}
+          </code>
+
+          <label className="block">
+            <span className="form-label">
+              Paste your saved recovery code to confirm
+            </span>
+            <input
+              type="password"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+              className="form-input mt-2"
+            />
+          </label>
+
+          <button
+            type="submit"
+            disabled={busy || code.trim() !== pending.recoveryCode}
+            className="button-primary disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Save encrypted backup"}
+          </button>
+        </form>
+      )}
+
+      {ready && backup && (
+        <form
+          className="mt-5 space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void verifyRecovery();
+          }}
+        >
+          <p className="text-sm text-muted">
+            Your encrypted backup is saved. Verify that your recovery code can
+            restore it.
+          </p>
+
+          <label className="block">
+            <span className="form-label">Recovery code</span>
+            <input
+              type="password"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+              className="form-input mt-2"
+            />
+          </label>
+
+          <button
+            type="submit"
+            disabled={busy || !code.trim()}
+            className="button-secondary disabled:opacity-50"
+          >
+            {busy ? "Verifying…" : "Verify recovery"}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}

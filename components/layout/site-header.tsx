@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import type { User } from "firebase/auth";
 import { Menu, X } from "lucide-react";
+import AccountAvatar from "@/features/profile/account-avatar";
 import { getFirebaseAuth } from "@/lib/firebase";
 
 type SessionState =
@@ -115,13 +116,11 @@ export default function SiteHeader() {
               text-primary hover:bg-surface-muted"
           >
             {!mobile && (
-              <span
-                aria-hidden="true"
-                className="flex size-10 items-center justify-center
-                  rounded-full bg-surface-muted text-sm font-semibold"
-              >
-                {initials}
-              </span>
+              <AccountAvatar
+                key={user.uid}
+                userId={user.uid}
+                initials={initials}
+              />
             )}
 
             <span>Profile</span>
