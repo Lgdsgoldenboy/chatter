@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import SiteHeader from "@/components/layout/site-header";
 import ProfileImage from "@/components/ui/profile-image";
+import FollowControls from "@/features/profile/follow-controls";
+import StatusPanel from "@/features/profile/status-panel";
 import { getAuthorStories, getPublicAuthor } from "@/lib/server-authors";
 
 export const dynamic = "force-dynamic";
@@ -72,6 +74,8 @@ export default async function AuthorPage({ params, searchParams }: Props) {
               {author.displayName}
             </h1>
 
+            <FollowControls userId={author.id} />
+
             {author.bio && (
               <p className="mt-4 whitespace-pre-wrap break-words leading-relaxed text-muted">
                 {author.bio}
@@ -104,6 +108,8 @@ export default async function AuthorPage({ params, searchParams }: Props) {
             </Link>
           </div>
         </section>
+
+        <StatusPanel authorId={author.id} />
 
         <section className="mt-12 border-t border-border pt-8">
           <h2 className="text-3xl">Published stories</h2>

@@ -1,4 +1,5 @@
 import { getFirebaseAuth } from "@/lib/firebase";
+import type { EncryptedMessage, MessageContext } from "@/lib/inbox-crypto";
 
 export type InboxConversation = {
   peerId: string;
@@ -18,6 +19,10 @@ export type InboxMessage = {
   id: string;
   text: string;
   mine: boolean;
+  encrypted?: EncryptedMessage;
+  context?: MessageContext;
+  viewOnce?: boolean;
+  opened?: boolean;
 };
 
 export type InboxData = {
@@ -63,8 +68,14 @@ export async function authenticatedRequest<T>(
   return data as T;
 }
 
+export type InboxActionResult = {
+  ok: boolean;
+  markedRead?: boolean;
+  unread?: boolean;
+};
+
 export function inboxAction(body: Record<string, unknown>) {
-  return authenticatedRequest<{ ok: boolean }>("/api/inbox", {
+  return authenticatedRequest<InboxActionResult>("/api/inbox", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

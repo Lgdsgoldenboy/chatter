@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { ApiError, apiErrorResponse, requireUserId } from "@/lib/api-auth";
 import { getAdminDb } from "@/lib/firebase-admin";
+import type { InboxMessage } from "@/lib/inbox-client";
 import { nextMessageUsage } from "@/lib/message-limits";
 import { getPublicAuthor } from "@/lib/server-authors";
 
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
         .get(),
     ]);
 
-    let messages: { id: string; text: string; mine: boolean }[] = [];
+    let messages: InboxMessage[] = [];
     let peerName = "";
     let lastMessageId: string | null = null;
     let blockedByMe = false;
@@ -104,11 +105,104 @@ export async function GET(request: Request) {
           .limit(50)
           .get();
 
-        messages = result.docs.reverse().map((item) => ({
-          id: item.id,
-          text: String(item.data().text ?? ""),
-          mine: item.data().senderId === uid,
-        }));
+        const mapped = result.docs.reverse().map((item): InboxMessage => {
+          const message = item.data();
+          const mine = message.senderId === uid;
+
+          // Never include view-once ciphertext in the regular inbox response.
+          // Version 2 also takes this path if its viewing flag is malformed.
+          if (message.viewOnce === true || message.encrypted?.version === 2) {
+            const validContext =
+              message.viewOnce === true &&
+              message.senderId === (mine ? uid : peer) &&
+              message.recipientId === (mine ? peer : uid) &&
+              typeof message.senderPublicKey === "string" &&
+              typeof message.recipientPublicKey === "string";
+
+            if (!validContext) {
+              return {
+                id: item.id,
+                mine,
+                text: "This view-once message is unavailable.",
+                viewOnce: true,
+                opened: true,
+              };
+            }
+
+            return {
+              id: item.id,
+              mine,
+              text:
+                message.openedAt != null
+                  ? "View-once message opened."
+                  : "View-once message.",
+              viewOnce: true,
+              opened: message.openedAt != null,
+              context: {
+                messageId: item.id,
+                senderId: message.senderId,
+                recipientId: message.recipientId,
+                senderPublicKey: message.senderPublicKey,
+                recipientPublicKey: message.recipientPublicKey,
+                viewOnce: true,
+              },
+            };
+          }
+
+          if (message.encrypted) {
+            if (
+              message.encrypted.version !== 1 ||
+              typeof message.encrypted.nonce !== "string" ||
+              typeof message.encrypted.ciphertext !== "string" ||
+              typeof message.senderPublicKey !== "string" ||
+              typeof message.recipientPublicKey !== "string" ||
+              typeof message.senderId !== "string" ||
+              typeof message.recipientId !== "string" ||
+              message.senderId !== (mine ? uid : peer) ||
+              message.recipientId !== (mine ? peer : uid)
+            ) {
+              return {
+                id: item.id,
+                mine,
+                text: "Unsupported or invalid encrypted message.",
+              };
+            }
+
+            return {
+              id: item.id,
+              mine,
+              text: "",
+              encrypted: {
+                version: 1,
+                nonce: message.encrypted.nonce,
+                ciphertext: message.encrypted.ciphertext,
+              },
+              context: {
+                messageId: item.id,
+                senderId: message.senderId,
+                recipientId: message.recipientId,
+                senderPublicKey: message.senderPublicKey,
+                recipientPublicKey: message.recipientPublicKey,
+              },
+            };
+          }
+
+          return {
+            id: item.id,
+            mine,
+            text: String(message.text ?? ""),
+          };
+        });
+
+        const deduped = new Map<string, InboxMessage>();
+
+        for (const item of mapped) {
+          if (!deduped.has(item.id)) {
+            deduped.set(item.id, item);
+          }
+        }
+
+        messages = Array.from(deduped.values());
       }
     }
 
@@ -148,6 +242,46 @@ export async function POST(request: Request) {
     const uid = await requireUserId(request);
     const db = getAdminDb();
     const body = await request.json().catch(() => null);
+
+    if (body?.action === "send") {
+      throw new ApiError(
+        "Plaintext sending is disabled. Refresh Chatter to use encrypted messaging.",
+        409,
+      );
+    }
+
+    if (body?.action === "notifications-read") {
+      if (
+        !Array.isArray(body.ids) ||
+        body.ids.length === 0 ||
+        body.ids.length > 50 ||
+        !body.ids.every(validId)
+      ) {
+        throw new ApiError("Choose valid notifications.", 400);
+      }
+
+      const ids = [...new Set(body.ids as string[])];
+
+      const references = ids.map((id) =>
+        db.collection("users").doc(uid).collection("notifications").doc(id),
+      );
+
+      await db.runTransaction(async (transaction) => {
+        const snapshots = await Promise.all(
+          references.map((item) => transaction.get(item)),
+        );
+
+        for (const snapshot of snapshots) {
+          if (snapshot.exists && snapshot.data()?.read !== true) {
+            transaction.update(snapshot.ref, {
+              read: true,
+            });
+          }
+        }
+      });
+
+      return success({ ok: true });
+    }
 
     if (body?.action === "notification-read") {
       if (!validId(body.id) || typeof body.read !== "boolean") {
@@ -246,6 +380,13 @@ export async function POST(request: Request) {
           throw new ApiError("You cannot report this message.", 403);
         }
 
+        if (messageData.encrypted || messageData.viewOnce === true) {
+          throw new ApiError(
+            "Reporting encrypted messages requires explicit sharing of the decrypted message. This feature is not connected yet.",
+            409,
+          );
+        }
+
         if (existingReport.exists) return;
 
         const now = Timestamp.now();
@@ -280,22 +421,65 @@ export async function POST(request: Request) {
         throw new ApiError("Invalid message reference.", 400);
       }
 
-      await db.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(reference);
-        const data = snapshot.data();
+      const result = await db.runTransaction(async (transaction) => {
+        const conversation = await transaction.get(reference);
+        const data = conversation.data();
 
-        if (!data || !data.members.includes(uid)) {
+        if (
+          !data ||
+          !Array.isArray(data.members) ||
+          data.members.length !== 2 ||
+          !data.members.includes(uid) ||
+          !data.members.includes(peerId)
+        ) {
           throw new ApiError("Conversation not found.", 404);
         }
 
-        if (data.lastMessageId === body.lastMessageId) {
+        // The client must acknowledge the conversation version it saw.
+        // A newer message must remain unread.
+        if (data.lastMessageId !== body.lastMessageId) {
+          return {
+            markedRead: false,
+            unread: data.unread?.[uid] === true,
+          };
+        }
+
+        // Check all incoming messages, including view-once messages
+        // older than the latest 50 displayed by the inbox.
+        const incoming = await transaction.get(
+          reference.collection("messages").where("senderId", "==", peerId),
+        );
+
+        const hasUnopenedViewOnce = incoming.docs.some((item) => {
+          const message = item.data();
+
+          return (
+            (message.viewOnce === true || message.encrypted?.version === 2) &&
+            message.openedAt == null
+          );
+        });
+
+        const unread = hasUnopenedViewOnce;
+
+        if (data.unread?.[uid] !== unread) {
           transaction.update(reference, {
-            unread: { ...data.unread, [uid]: false },
+            unread: {
+              ...data.unread,
+              [uid]: unread,
+            },
           });
         }
+
+        return {
+          markedRead: !unread,
+          unread,
+        };
       });
 
-      return success({ ok: true });
+      return success({
+        ok: true,
+        ...result,
+      });
     }
 
     if (

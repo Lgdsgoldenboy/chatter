@@ -7,8 +7,10 @@ import { FirebaseError } from "firebase/app";
 import { Globe, MapPin } from "lucide-react";
 import ProfileImage from "@/components/ui/profile-image";
 import ThemeSelector from "@/components/ui/theme-selector";
+import FollowControls from "@/features/profile/follow-controls";
 import ProfileImageUpload from "@/features/profile/profile-image-upload";
 import ReadingHistorySettings from "@/features/profile/reading-history-settings";
+import StatusPanel from "@/features/profile/status-panel";
 import { storyCategories } from "@/lib/stories";
 import {
   loadMyProfile,
@@ -214,6 +216,8 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
               {details.displayName || "Chatter writer"}
             </h1>
 
+            <FollowControls />
+
             <p
               className="mt-5 whitespace-pre-wrap break-words
               text-lg leading-relaxed text-muted"
@@ -248,6 +252,8 @@ export default function ProfilePanel({ mode }: ProfilePanelProps) {
             Edit profile
           </Link>
         </div>
+
+        <StatusPanel />
 
         <div className="mt-12 border-t border-border pt-8">
           <h2 className="text-3xl">Your words on Chatter</h2>

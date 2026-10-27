@@ -190,11 +190,35 @@ service cloud.firestore {
       }
     }
 
+    match /users/{userId}/followers/{otherUserId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/following/{otherUserId} {
+      allow read, write: if false;
+    }
+
     match /users/{userId}/notifications/{notificationId} {
       allow read, write: if false;
     }
 
     match /users/{userId}/blockedUsers/{blockedUserId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/statuses/{statusId} {
+      allow read, write: if false;
+    }
+
+    match /statusLimits/{userId} {
+      allow read, write: if false;
+    }
+
+    match /statusMediaLifecycle/{mediaId} {
+      allow read, write: if false;
+    }
+
+    match /inboxKeyBackups/{userId} {
       allow read, write: if false;
     }
 
@@ -209,5 +233,7 @@ service cloud.firestore {
     match /messageReports/{reportId} {
       allow read, write: if false;
     }
+
+    
   }
 }

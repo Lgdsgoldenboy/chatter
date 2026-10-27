@@ -10,6 +10,7 @@ type Props = {
   fallback?: string;
   cover?: boolean;
   className?: string;
+  loading?: "lazy" | "eager";
 };
 
 export default function ProfileImage({
@@ -18,6 +19,7 @@ export default function ProfileImage({
   fallback = "",
   cover = false,
   className = "",
+  loading = "lazy",
 }: Props) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showImage = isProfileImageUrl(src) && failedUrl !== src;
@@ -35,6 +37,7 @@ export default function ProfileImage({
           alt={alt}
           fill
           unoptimized
+          loading={loading}
           sizes={cover ? "100vw" : "96px"}
           className="object-cover"
           onError={() => setFailedUrl(src)}

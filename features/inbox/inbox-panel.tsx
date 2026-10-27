@@ -1,14 +1,40 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import EncryptedThread from "@/features/inbox/encrypted-thread";
+import RecipientKeyVerification from "@/features/inbox/recipient-key-verification";
 import { authenticatedRequest, inboxAction } from "@/lib/inbox-client";
 import type { InboxData } from "@/lib/inbox-client";
 
 export default function InboxPanel({ peerId }: { peerId?: string }) {
+  return <InboxPanelContent key={peerId ?? "list"} peerId={peerId} />;
+}
+
+function InboxPanelContent({ peerId }: { peerId?: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const tab =
+    searchParams.get("tab") === "notifications" ? "notifications" : "messages";
+
+  function changeTab(nextTab: "messages" | "notifications") {
+    const params = new URLSearchParams(searchParams.toString());
+
+    if (nextTab === "notifications") {
+      params.set("tab", "notifications");
+    } else {
+      params.delete("tab");
+    }
+
+    const query = params.toString();
+    router.replace(query ? `/inbox?${query}` : "/inbox", {
+      scroll: false,
+    });
+  }
+
   const [data, setData] = useState<InboxData | null>(null);
-  const [tab, setTab] = useState<"messages" | "notifications">("messages");
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -16,7 +42,7 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
   const [reportReason, setReportReason] = useState("spam");
 
   const busyRef = useRef(false);
-  const pendingMessage = useRef<{ id: string; text: string } | null>(null);
+  const acknowledged = useRef(new Set<string>());
 
   const fetchInbox = useCallback(() => {
     const suffix = peerId ? `?with=${encodeURIComponent(peerId)}` : "";
@@ -44,6 +70,137 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
     };
   }, [fetchInbox]);
 
+  useEffect(() => {
+    if (!data) return;
+
+    let active = true;
+    let running = false;
+
+    async function markVisibleItemsRead() {
+      if (!active || running || document.visibilityState !== "visible") {
+        return;
+      }
+
+      running = true;
+
+      try {
+        if (tab === "notifications") {
+          const ids = data!.notifications
+            .filter((item) => !item.read)
+            .map((item) => item.id);
+
+          if (ids.length === 0) return;
+
+          const signature = `notifications:${[...ids].sort().join(",")}`;
+
+          if (acknowledged.current.has(signature)) return;
+
+          await inboxAction({
+            action: "notifications-read",
+            ids,
+          });
+
+          if (!active) return;
+
+          acknowledged.current.add(signature);
+
+          const readIds = new Set(ids);
+
+          setData((current) =>
+            current
+              ? {
+                  ...current,
+                  notifications: current.notifications.map((item) =>
+                    readIds.has(item.id) ? { ...item, read: true } : item,
+                  ),
+                }
+              : current,
+          );
+
+          window.dispatchEvent(new Event("chatter:inbox-changed"));
+          return;
+        }
+
+        if (!peerId || !data!.lastMessageId) return;
+
+        const conversation = data!.conversations.find(
+          (item) => item.peerId === peerId,
+        );
+
+        if (!conversation?.unread) return;
+
+        // Opening a view-once message changes this signature,
+        // allowing the server to reassess the unread flag.
+        const openedIds = data!.messages
+          .filter((item) => item.viewOnce && item.opened)
+          .map((item) => item.id)
+          .sort()
+          .join(",");
+
+        const lastMessageId = data!.lastMessageId;
+        const signature = `conversation:${peerId}:${lastMessageId}:${openedIds}`;
+
+        if (acknowledged.current.has(signature)) return;
+
+        const result = await inboxAction({
+          action: "conversation-read",
+          peerId,
+          lastMessageId,
+        });
+
+        if (!active) return;
+
+        acknowledged.current.add(signature);
+
+        // Only clear the dot if the server confirms it.
+        // Unopened view-once messages keep it visible.
+        if (result.markedRead === true && result.unread === false) {
+          setData((current) => {
+            if (!current || current.lastMessageId !== lastMessageId) {
+              return current;
+            }
+
+            return {
+              ...current,
+              conversations: current.conversations.map((item) =>
+                item.peerId === peerId ? { ...item, unread: false } : item,
+              ),
+            };
+          });
+
+          window.dispatchEvent(new Event("chatter:inbox-changed"));
+        }
+      } catch (failure) {
+        if (active) {
+          setError(
+            failure instanceof Error
+              ? failure.message
+              : "Couldn’t update the read status.",
+          );
+        }
+      } finally {
+        running = false;
+      }
+    }
+
+    // Run after rendering, and retry when returning to this tab.
+    const timer = window.setTimeout(() => {
+      void markVisibleItemsRead();
+    }, 0);
+
+    function handleVisibility() {
+      void markVisibleItemsRead();
+    }
+
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [data, peerId, tab]);
+
   async function refresh() {
     if (busyRef.current) return;
 
@@ -52,7 +209,10 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
     setError("");
 
     try {
-      setData(await fetchInbox());
+      const result = await fetchInbox();
+      acknowledged.current.clear();
+      setData(result);
+      window.dispatchEvent(new Event("chatter:inbox-changed"));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Refresh failed.");
     } finally {
@@ -90,6 +250,35 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
     }
   }
 
+  async function openNotification(id: string, storyId: string) {
+    if (busyRef.current) return;
+
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+
+    try {
+      await inboxAction({
+        action: "notification-read",
+        id,
+        read: true,
+      });
+
+      window.dispatchEvent(new Event("chatter:inbox-changed"));
+
+      router.push(`/stories/${encodeURIComponent(storyId)}`);
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Couldn’t open the notification.",
+      );
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
   const unreadMessages =
     data?.conversations.filter((item) => item.unread).length ?? 0;
   const unreadNotifications =
@@ -113,7 +302,7 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
         <button
           type="button"
           aria-pressed={tab === "messages"}
-          onClick={() => setTab("messages")}
+          onClick={() => changeTab("messages")}
           className="button-secondary"
         >
           Messages · {unreadMessages} unread conversations
@@ -121,7 +310,7 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
         <button
           type="button"
           aria-pressed={tab === "notifications"}
-          onClick={() => setTab("notifications")}
+          onClick={() => changeTab("notifications")}
           className="button-secondary"
         >
           Notifications · {unreadNotifications} unread
@@ -169,25 +358,13 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
                 {item.read ? "Read" : "Unread"}
               </p>
               <div className="mt-3 flex flex-wrap gap-4">
-                <Link
-                  href={`/stories/${encodeURIComponent(item.storyId)}`}
-                  className="text-primary underline"
-                >
-                  Open story
-                </Link>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() =>
-                    void act({
-                      action: "notification-read",
-                      id: item.id,
-                      read: !item.read,
-                    })
-                  }
-                  className="text-primary underline"
+                  onClick={() => void openNotification(item.id, item.storyId)}
+                  className="text-primary underline disabled:opacity-50"
                 >
-                  Mark as {item.read ? "unread" : "read"}
+                  Open story
                 </button>
               </div>
             </article>
@@ -213,7 +390,13 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
               >
                 <span className="font-semibold">{item.name}</span>
                 {item.unread && (
-                  <span className="ml-2 text-xs text-primary">Unread</span>
+                  <span className="ml-2 inline-flex items-center align-middle">
+                    <span
+                      aria-hidden="true"
+                      className="size-2.5 rounded-full bg-red-500"
+                    />
+                    <span className="sr-only">Unread messages</span>
+                  </span>
                 )}
                 <p className="mt-2 truncate text-sm text-muted">
                   {item.preview}
@@ -233,6 +416,21 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
                 >
                   {data.peerName}
                 </Link>
+                <details
+                  key={`conversation-settings-${peerId}`}
+                  className="mt-3 rounded-lg border border-border"
+                >
+                  <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
+                    Conversation settings
+                  </summary>
+
+                  <div className="border-t border-border px-4 pb-4">
+                    <RecipientKeyVerification
+                      key={`recipient-${peerId}`}
+                      peerId={peerId}
+                    />
+                  </div>
+                </details>
 
                 <div className="mt-4">
                   <button
@@ -272,44 +470,20 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
                   )}
                 </div>
 
-                <div className="my-6 max-h-[420px] space-y-3 overflow-y-auto">
-                  {data.messages.length === 0 && (
-                    <p className="text-muted">Start the conversation.</p>
-                  )}
-
-                  {data.messages.map((item) => (
-                    <article
-                      key={item.id}
-                      className={`max-w-[90%] rounded-lg p-3 ${
-                        item.mine
-                          ? "ml-auto bg-primary text-primary-foreground"
-                          : "bg-surface-muted"
-                      }`}
-                    >
-                      <p className="mb-1 text-xs">
-                        {item.mine ? "You" : data.peerName}
-                      </p>
-                      <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                        {item.text}
-                      </p>
-
-                      {!item.mine && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setReportId(item.id);
-                            setReportReason("spam");
-                            setNotice("");
-                          }}
-                          className="mt-3 text-xs underline"
-                        >
-                          Report message
-                        </button>
-                      )}
-                    </article>
-                  ))}
-                </div>
+                <EncryptedThread
+                  key={`thread-${peerId}`}
+                  peerId={peerId}
+                  messages={data.messages}
+                  canSend={data.canSend && !busy}
+                  onSent={async () => {
+                    setData(await fetchInbox());
+                  }}
+                  onReport={(messageId) => {
+                    setReportId(messageId);
+                    setReportReason("spam");
+                    setNotice("");
+                  }}
+                />
 
                 {reportId && (
                   <form
@@ -374,72 +548,6 @@ export default function InboxPanel({ peerId }: { peerId?: string }) {
                     </div>
                   </form>
                 )}
-
-                {data.lastMessageId && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void act({
-                        action: "conversation-read",
-                        peerId,
-                        lastMessageId: data.lastMessageId,
-                      })
-                    }
-                    className="mb-5 text-sm text-primary underline"
-                  >
-                    Mark conversation as read
-                  </button>
-                )}
-
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const value = text.trim();
-                    if (!value || busyRef.current || !data.canSend) return;
-
-                    if (pendingMessage.current?.text !== value) {
-                      pendingMessage.current = {
-                        id: crypto.randomUUID(),
-                        text: value,
-                      };
-                    }
-
-                    void act(
-                      {
-                        action: "send",
-                        peerId,
-                        text: value,
-                        requestId: pendingMessage.current.id,
-                      },
-                      () => {
-                        setText("");
-                        pendingMessage.current = null;
-                      },
-                    );
-                  }}
-                >
-                  <label htmlFor="inbox-message" className="form-label">
-                    Your message
-                  </label>
-                  <textarea
-                    id="inbox-message"
-                    value={text}
-                    onChange={(event) => setText(event.target.value)}
-                    disabled={busy || !data.canSend}
-                    required
-                    maxLength={2000}
-                    rows={4}
-                    className="form-input"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !text.trim() || !data.canSend}
-                    className="button-primary mt-3"
-                  >
-                    Send message
-                  </button>
-                </form>
               </>
             )}
           </section>

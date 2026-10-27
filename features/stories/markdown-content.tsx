@@ -1,3 +1,4 @@
+import Image from "next/image";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -44,6 +45,27 @@ export default function MarkdownContent({ markdown }: MarkdownContentProps) {
       remarkPlugins={[remarkGfm]}
       skipHtml
       components={{
+        img({ src, alt, title }) {
+          if (typeof src !== "string" || !src) return null;
+
+          return (
+            <span
+              className="relative my-6 block aspect-[4/3] w-full
+        overflow-hidden rounded-xl border border-border bg-surface-muted"
+            >
+              <Image
+                src={src}
+                alt={alt ?? ""}
+                title={title}
+                fill
+                unoptimized
+                loading="lazy"
+                sizes="(max-width: 768px) 100vw, 704px"
+                className="object-contain"
+              />
+            </span>
+          );
+        },
         a({ href, children, title }) {
           let uploadedVideo = false;
 
