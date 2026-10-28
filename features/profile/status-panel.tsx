@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import StatusActivity from "./status-activity";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { onAuthStateChanged } from "firebase/auth";
@@ -662,6 +663,13 @@ function StatusContent({
                   </button>
                 )}
               </div>
+              <StatusActivity
+                authorId={authorId}
+                statusId={item.id}
+                viewerId={user.uid}
+                expiresAt={item.expiresAt}
+                isOwner={isOwner}
+              />
             </article>
           ))}
         </div>

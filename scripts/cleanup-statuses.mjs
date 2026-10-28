@@ -292,7 +292,7 @@ async function main() {
         );
       }
 
-      console.log(`DELETE STATUS: ${document.ref.path}`);
+      console.log(`DELETE STATUS AND ACTIVITY: ${document.ref.path}`);
 
       if (apply) {
         if (media && canDeleteMedia) {
@@ -315,6 +315,12 @@ async function main() {
             },
             { merge: true },
           );
+        }
+
+        // Remove children first. If interrupted, the parent remains available
+        // to the next cleanup run. API writes already reject expired statuses.
+        for (const name of ["views", "comments", "commentLimits"]) {
+          await db.recursiveDelete(document.ref.collection(name));
         }
 
         await document.ref.delete({

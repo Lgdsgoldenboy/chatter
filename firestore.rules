@@ -210,6 +210,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Activity is authorized by the server against the parent status on every request.
+    match /users/{userId}/statuses/{statusId}/{activityCollection}/{recordId} {
+      allow read, write: if false;
+    }
+
     match /statusLimits/{userId} {
       allow read, write: if false;
     }
