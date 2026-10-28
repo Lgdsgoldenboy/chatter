@@ -75,7 +75,7 @@ export async function GET(request: Request) {
 
         const now = Date.now();
 
-        const expiresAt = statuses.docs.flatMap((document) => {
+        const accessible = statuses.docs.filter((document) => {
           const data = document.data();
 
           if (
@@ -85,15 +85,36 @@ export async function GET(request: Request) {
             typeof data.text !== "string" ||
             !["followers", "friends"].includes(data.audience)
           ) {
-            return [];
+            return false;
           }
 
           if (!isOwner && data.audience === "friends" && !isFriend) {
-            return [];
+            return false;
           }
 
-          return [data.expiresAt.toDate().toISOString()];
+          return !data.deletedAt;
         });
+
+        const views =
+          !isOwner && accessible.length
+            ? await db.getAll(
+                ...accessible.map((document) =>
+                  document.ref.collection("views").doc(viewerId),
+                ),
+              )
+            : [];
+        const moments = accessible
+          .map((document, index) => {
+            const data = document.data();
+            return {
+              id: document.id,
+              createdAt: data.createdAt.toDate().toISOString(),
+              expiresAt: data.expiresAt.toDate().toISOString(),
+              seen: isOwner ? false : views[index].exists,
+            };
+          })
+          .filter((moment) => Date.parse(moment.expiresAt) > Date.now());
+        const expiresAt = moments.map((moment) => moment.expiresAt);
 
         if (!isOwner && (!author || expiresAt.length === 0)) {
           return null;
@@ -105,6 +126,7 @@ export async function GET(request: Request) {
           avatarUrl: author?.avatarUrl || "",
           isOwner,
           expiresAt,
+          statuses: moments,
         };
       }),
     );

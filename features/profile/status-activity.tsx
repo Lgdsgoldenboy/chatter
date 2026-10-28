@@ -154,6 +154,12 @@ export default function StatusActivity({
         void request("", { action: "view" })
           .then(() => {
             recorded = true;
+            if (!stopped)
+              window.dispatchEvent(
+                new CustomEvent("chatter-status-viewed", {
+                  detail: { viewerId, authorId, statusId },
+                }),
+              );
           })
           .catch(() => {
             // The next visibility change can retry; the server deduplicates by viewer ID.
@@ -175,7 +181,7 @@ export default function StatusActivity({
       observer.disconnect();
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [request, isOwner]);
+  }, [request, isOwner, viewerId, authorId, statusId]);
 
   useEffect(() => {
     if (!open || expired) return;

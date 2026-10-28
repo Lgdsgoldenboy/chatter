@@ -18,6 +18,7 @@ type StatusItem = {
   createdAt: string;
   expiresAt: string;
   isOwner: boolean;
+  seen: boolean;
   media?: {
     kind: "image" | "video";
     url: string;
@@ -33,9 +34,11 @@ type Session =
 export default function StatusPanel({
   authorId,
   showComposer = true,
+  presentation = "cards",
 }: {
   authorId?: string;
   showComposer?: boolean;
+  presentation?: "cards" | "viewer" | "compose";
 }) {
   const [session, setSession] = useState<Session>({
     status: "loading",
@@ -105,6 +108,7 @@ export default function StatusPanel({
       user={session.user}
       authorId={targetId}
       showComposer={showComposer}
+      presentation={presentation}
     />
   );
 }
@@ -113,15 +117,18 @@ function StatusContent({
   user,
   authorId,
   showComposer,
+  presentation,
 }: {
   user: User;
   authorId: string;
   showComposer: boolean;
+  presentation: "cards" | "viewer" | "compose";
 }) {
   const isOwner = user.uid === authorId;
   const endpoint = `/api/status/${encodeURIComponent(authorId)}`;
 
   const [items, setItems] = useState<StatusItem[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [audience, setAudience] = useState<"followers" | "friends">(
     "followers",
@@ -271,10 +278,20 @@ function StatusContent({
           version === requestVersion.current &&
           getFirebaseAuth().currentUser?.uid === user.uid
         ) {
-          setItems(
-            data.items.filter(
-              (item) => Date.parse(item.expiresAt) > Date.now(),
-            ),
+          const available = data.items.filter(
+            (item) => Date.parse(item.expiresAt) > Date.now(),
+          );
+          if (presentation === "viewer")
+            available.sort(
+              (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+            );
+          setItems(available);
+          setSelectedId((current) =>
+            available.some((item) => item.id === current)
+              ? current
+              : (available.find((item) => !item.seen)?.id ??
+                available[0]?.id ??
+                null),
           );
         }
       } catch (loadError) {
@@ -305,7 +322,7 @@ function StatusContent({
       window.clearInterval(interval);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [endpoint, user, revision]);
+  }, [endpoint, user, revision, presentation]);
 
   // Remove content at expiry without waiting for another API request.
   useEffect(() => {
@@ -448,10 +465,31 @@ function StatusContent({
     }
   }
 
+  const selectedIndex = Math.max(
+    0,
+    items.findIndex((item) => item.id === selectedId),
+  );
+  const visibleItems =
+    presentation === "viewer"
+      ? items.slice(selectedIndex, selectedIndex + 1)
+      : items;
+
   return (
-    <section className="mt-10 border-t border-border pt-8">
+    <section
+      className={
+        presentation === "cards"
+          ? "mt-10 border-t border-border pt-8"
+          : "min-w-0"
+      }
+    >
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-2xl">{isOwner ? "Your status" : "Status"}</h2>
+        <h2 className="text-xl">
+          {presentation === "compose"
+            ? "Create a status"
+            : isOwner
+              ? "Your status"
+              : "Status"}
+        </h2>
 
         <button
           type="button"
@@ -593,87 +631,144 @@ function StatusContent({
         </p>
       )}
 
-      {loading ? (
-        <p role="status" className="mt-6 text-muted">
-          Loading statuses…
-        </p>
-      ) : items.length === 0 ? (
-        <p className="mt-6 text-sm text-muted">
-          {isOwner
-            ? "You have no active statuses."
-            : "No statuses are available to you right now."}
-        </p>
-      ) : (
-        <div className="mt-6 space-y-4">
-          {items.map((item) => (
-            <article
-              key={item.id}
-              className="rounded-xl border border-border bg-surface p-5"
-            >
-              {item.media && (
-                <div className="mb-4">
-                  {item.media.kind === "image" ? (
-                    <div className="relative aspect-video overflow-hidden rounded-lg">
-                      <Image
-                        src={item.media.url}
-                        alt={item.text || "Status photo"}
-                        fill
-                        unoptimized
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        sizes="(max-width: 768px) 100vw, 700px"
-                        className="object-contain"
+      {presentation !== "compose" &&
+        (loading ? (
+          <p role="status" className="mt-6 text-muted">
+            Loading statuses…
+          </p>
+        ) : items.length === 0 ? (
+          <p className="mt-6 text-sm text-muted">
+            {isOwner
+              ? "You have no active statuses."
+              : "No statuses are available to you right now."}
+          </p>
+        ) : (
+          <div className="mt-6 space-y-4">
+            {presentation === "viewer" && items.length > 0 && (
+              <div className="space-y-3">
+                <div
+                  className="flex gap-1"
+                  aria-label={`Status ${selectedIndex + 1} of ${items.length}`}
+                >
+                  {items.map((moment, index) => (
+                    <button
+                      key={moment.id}
+                      type="button"
+                      aria-label={`Open status ${index + 1}`}
+                      aria-current={
+                        index === selectedIndex ? "step" : undefined
+                      }
+                      onClick={() => setSelectedId(moment.id)}
+                      className="min-h-6 min-w-0 flex-1 py-2"
+                    >
+                      <span
+                        className={`block h-1 rounded-full ${index <= selectedIndex ? "bg-primary" : "bg-border"}`}
                       />
-                    </div>
-                  ) : (
-                    <StatusVideo
-                      key={item.id}
-                      url={item.media.url}
-                      label={item.text || "Status video"}
-                      onRefresh={() => {
-                        setError("");
-                        setRevision((current) => current + 1);
-                      }}
-                    />
-                  )}
+                    </button>
+                  ))}
                 </div>
-              )}
-
-              <p className="whitespace-pre-wrap break-words text-lg leading-relaxed">
-                {item.text}
-              </p>
-
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
-                <span>
-                  {item.audience === "friends" ? "Friends only" : "Followers"}
-                  {" · Expires "}
-                  <time dateTime={item.expiresAt}>
-                    {new Date(item.expiresAt).toLocaleString()}
-                  </time>
-                </span>
-
-                {isOwner && (
+                <div className="flex items-center justify-between gap-3 text-sm">
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void removeStatus(item.id)}
-                    className="text-danger underline disabled:opacity-50"
+                    disabled={selectedIndex === 0}
+                    onClick={() => setSelectedId(items[selectedIndex - 1].id)}
+                    className="rounded-full border border-border px-4 py-2 disabled:opacity-30"
                   >
-                    Delete status
+                    Previous
                   </button>
-                )}
+                  <span className="text-muted">
+                    {selectedIndex + 1} / {items.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={selectedIndex === items.length - 1}
+                    onClick={() => setSelectedId(items[selectedIndex + 1].id)}
+                    className="rounded-full border border-border px-4 py-2 disabled:opacity-30"
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
-              <StatusActivity
-                authorId={authorId}
-                statusId={item.id}
-                viewerId={user.uid}
-                expiresAt={item.expiresAt}
-                isOwner={isOwner}
-              />
-            </article>
-          ))}
-        </div>
-      )}
+            )}
+            {visibleItems.map((item) => (
+              <article
+                key={item.id}
+                className={
+                  presentation === "viewer"
+                    ? "rounded-2xl border border-border bg-surface p-4 sm:p-6"
+                    : "rounded-xl border border-border bg-surface p-5"
+                }
+              >
+                {item.media && (
+                  <div className="mb-4">
+                    {item.media.kind === "image" ? (
+                      <div
+                        className={
+                          presentation === "viewer"
+                            ? "relative h-[min(52dvh,520px)] overflow-hidden rounded-lg"
+                            : "relative aspect-video overflow-hidden rounded-lg"
+                        }
+                      >
+                        <Image
+                          src={item.media.url}
+                          alt={item.text || "Status photo"}
+                          fill
+                          unoptimized
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          sizes="(max-width: 768px) 100vw, 700px"
+                          className="object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <StatusVideo
+                        key={item.id}
+                        url={item.media.url}
+                        label={item.text || "Status video"}
+                        onRefresh={() => {
+                          setError("");
+                          setRevision((current) => current + 1);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                <p className="whitespace-pre-wrap break-words text-lg leading-relaxed">
+                  {item.text}
+                </p>
+
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
+                  <span>
+                    {item.audience === "friends" ? "Friends only" : "Followers"}
+                    {" · Expires "}
+                    <time dateTime={item.expiresAt}>
+                      {new Date(item.expiresAt).toLocaleString()}
+                    </time>
+                  </span>
+
+                  {isOwner && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void removeStatus(item.id)}
+                      className="text-danger underline disabled:opacity-50"
+                    >
+                      Delete status
+                    </button>
+                  )}
+                </div>
+                <StatusActivity
+                  authorId={authorId}
+                  statusId={item.id}
+                  viewerId={user.uid}
+                  expiresAt={item.expiresAt}
+                  isOwner={isOwner}
+                />
+              </article>
+            ))}
+          </div>
+        ))}
     </section>
   );
 }

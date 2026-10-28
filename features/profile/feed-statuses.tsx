@@ -1,116 +1,85 @@
 "use client";
-
-import Image from "next/image";
-import { useEffect, useState } from "react";
-import { getFirebaseAuth } from "@/lib/firebase";
-import StatusPanel from "@/features/profile/status-panel";
+import Link from "next/link";
+import { Plus } from "lucide-react";
+import ProfileImage from "@/components/ui/profile-image";
 import StatusRing from "@/components/ui/status-ring";
-
-type StatusSummary = {
-  id: string;
-  name: string;
-  avatarUrl: string;
-  isOwner: boolean;
-  expiresAt: string[];
-};
+import { initialsFor, unseenCount } from "@/lib/status-summary";
+import useStatusFeed from "./use-status-feed";
 
 export default function FeedStatuses() {
-  const [items, setItems] = useState<StatusSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-
-    async function load() {
-      const auth = getFirebaseAuth();
-      const user = auth.currentUser;
-
-      if (!user) {
-        setItems([]);
-        setLoading(false);
-        return;
-      }
-
-      try {
-        const token = await user.getIdToken();
-        const response = await fetch(`/api/status-feed`, {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-
-        if (!response.ok) {
-          throw new Error("Couldn’t load status feed");
-        }
-
-        const data = (await response.json()) as { items: StatusSummary[] };
-
-        if (active) {
-          setItems(data.items || []);
-        }
-      } catch {
-        if (active) setItems([]);
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void load();
-
-    const onStatusChange = () => void load();
-    window.addEventListener("chatter-status-changed", onStatusChange);
-
-    return () => {
-      active = false;
-      window.removeEventListener("chatter-status-changed", onStatusChange);
-    };
-  }, []);
-
-  if (!loading && items.length === 0) return null;
-
+  const feed = useStatusFeed();
   return (
-    <div className="mb-6 border-b border-border pb-5">
-      <div className="flex items-center gap-3 overflow-x-auto pb-2">
-        {loading ? (
-          <p className="text-sm text-muted">Loading status updates…</p>
-        ) : (
-          items.map((item) => {
-            const count = item.expiresAt.length;
-            const active = selectedId === item.id;
-            const image = item.avatarUrl || "/images/placeholder-avatar.png";
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSelectedId(active ? null : item.id)}
-                className="flex min-w-[72px] flex-col items-center gap-2 text-center text-xs text-muted"
-                aria-label={`View status for ${item.name}`}
+    <section
+      className="mb-6 border-b border-border px-5 py-5 sm:px-8"
+      aria-label="Status updates"
+    >
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">Moments</h2>
+        <Link href="/status" className="text-sm text-primary">
+          View all statuses
+        </Link>
+      </div>
+      <div className="flex items-start gap-5 overflow-x-auto pb-2">
+        {feed.items.map((item) => (
+          <Link
+            key={item.id}
+            href={
+              item.isOwner && !item.statuses.length
+                ? "/status?compose=1"
+                : `/status?author=${encodeURIComponent(item.id)}`
+            }
+            className="flex w-20 shrink-0 flex-col items-center gap-2 rounded-lg text-center"
+            aria-label={`${item.isOwner ? "My status" : item.name}, ${item.isOwner ? `${item.statuses.length} updates` : `${unseenCount(item)} unseen updates`}`}
+          >
+            <span className="relative">
+              <StatusRing
+                count={item.statuses.length}
+                seen={item.statuses.map((status) => status.seen)}
               >
-                <StatusRing count={count}>
-                  <span className="relative flex size-14 items-center justify-center overflow-hidden rounded-full border border-border bg-surface">
-                    <Image
-                      src={image}
-                      alt={item.name}
-                      width={56}
-                      height={56}
-                      unoptimized
-                      className="object-cover"
-                    />
-                  </span>
-                </StatusRing>
-                <span className="max-w-[72px] truncate">{item.name}</span>
-              </button>
-            );
-          })
+                <ProfileImage
+                  src={item.avatarUrl}
+                  alt=""
+                  fallback={initialsFor(item.name)}
+                  className="size-14 text-lg"
+                />
+              </StatusRing>
+              {item.isOwner && (
+                <span className="absolute bottom-0 right-0 rounded-full bg-primary p-1 text-primary-foreground">
+                  <Plus size={14} />
+                </span>
+              )}
+            </span>
+            <span className="w-full truncate text-xs text-muted">
+              {item.isOwner ? "My status" : item.name}
+            </span>
+          </Link>
+        ))}
+        {feed.loading && !feed.items.length && (
+          <p role="status" className="text-sm text-muted">
+            Loading moments…
+          </p>
         )}
       </div>
-
-      {selectedId && (
-        <div className="mt-5">
-          <StatusPanel authorId={selectedId} showComposer={false} />
+      {feed.error && (
+        <div className="mt-2 flex gap-3 text-sm">
+          <p role="alert" className="text-danger">
+            {feed.error}
+          </p>
+          <button type="button" onClick={feed.refresh} className="underline">
+            Retry
+          </button>
         </div>
       )}
-    </div>
+      {feed.cursor && (
+        <button
+          type="button"
+          disabled={feed.loading}
+          onClick={feed.loadMore}
+          className="mt-3 text-xs text-primary underline"
+        >
+          More updates
+        </button>
+      )}
+    </section>
   );
 }

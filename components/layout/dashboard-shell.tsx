@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import type { User } from "firebase/auth";
 import {
+  CircleDashed,
   BarChart3,
   Bookmark,
   Compass,
@@ -30,6 +31,7 @@ async function loadFirebaseAuth() {
 const navigation = [
   { label: "Feed", href: "/feed", icon: House, ready: true },
   { label: "Inbox", href: "/inbox", icon: Mail, ready: true },
+  { label: "Status", href: "/status", icon: CircleDashed, ready: true },
   {
     label: "Write a story",
     href: "/write",
@@ -148,11 +150,11 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
       .join("")
       .toUpperCase() || "R";
 
-  if (pathname === "/inbox") {
+  if (pathname === "/inbox" || pathname === "/status") {
     return (
       <div className="chat-workspace">
         <a className="sr-only focus:not-sr-only" href="#dashboard-content">
-          Skip to chat
+          Skip to content
         </a>
         <aside className="chat-rail" aria-label="Main navigation">
           <Link
@@ -173,7 +175,7 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
                     href={item.href}
                     title={item.label}
                     aria-label={item.label}
-                    aria-current={item.href === "/inbox" ? "page" : undefined}
+                    aria-current={item.href === pathname ? "page" : undefined}
                     className="chat-icon-button"
                   >
                     <Icon size={27} strokeWidth={1.8} />

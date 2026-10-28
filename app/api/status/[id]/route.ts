@@ -70,11 +70,20 @@ export async function GET(request: Request, context: Context) {
 
     // Check again after the query in case a status expired during it.
     const now = Date.now();
+    const views =
+      !isOwner && snapshot.docs.length
+        ? await db.getAll(
+            ...snapshot.docs.map((document) =>
+              document.ref.collection("views").doc(viewerId),
+            ),
+          )
+        : [];
 
-    const items = snapshot.docs.flatMap((document) => {
+    const items = snapshot.docs.flatMap((document, index) => {
       const data = document.data();
 
       if (
+        !!data.deletedAt ||
         !(data.createdAt instanceof Timestamp) ||
         !(data.expiresAt instanceof Timestamp) ||
         data.expiresAt.toMillis() <= now ||
@@ -99,6 +108,7 @@ export async function GET(request: Request, context: Context) {
           createdAt: data.createdAt.toDate().toISOString(),
           expiresAt: data.expiresAt.toDate().toISOString(),
           isOwner,
+          seen: isOwner ? false : views[index].exists,
           media: storedMedia
             ? statusMediaDelivery(storedMedia, data.expiresAt.toMillis())
             : null,

@@ -1,26 +1,25 @@
 import type { Metadata } from "next";
-import StatusPanel from "@/features/profile/status-panel";
-import FollowingStatuses from "@/features/profile/following-statuses";
+import StatusWorkspace from "@/features/profile/status-workspace";
 
 export const metadata: Metadata = {
   title: "Status | Chatter",
   description: "Share moments with your followers and friends.",
 };
-
-export default function StatusPage() {
+export default async function StatusPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ author?: string; compose?: string }>;
+}) {
+  const query = await searchParams;
+  const initialAuthor =
+    typeof query.author === "string" &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(query.author)
+      ? query.author
+      : null;
   return (
-    <div className="mx-auto max-w-3xl px-5 py-10 sm:px-8">
-      <p className="eyebrow">Your reading community</p>
-
-      <h1 className="mt-3 text-4xl">Status</h1>
-
-      <p className="mt-3 text-muted">
-        Share a thought, a small update, or a moment from your day.
-      </p>
-
-      <StatusPanel />
-
-      <FollowingStatuses />
-    </div>
+    <StatusWorkspace
+      initialAuthor={initialAuthor}
+      initialCompose={query.compose === "1"}
+    />
   );
 }
