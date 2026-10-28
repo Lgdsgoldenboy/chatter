@@ -1,6 +1,6 @@
 import sodium from "libsodium-wrappers";
 import { readMedia } from "./inbox-media-content";
-import { validMessageContent } from "@/lib/message-content";
+import { validMessageContent } from "./message-content";
 import type { UnlockedInboxKeys } from "@/lib/inbox-keys";
 
 export type MessageContext = {
