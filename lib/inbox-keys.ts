@@ -188,3 +188,66 @@ export async function inboxKeyFingerprint(publicKey: string) {
 export function clearInboxKeys(keys: UnlockedInboxKeys) {
   sodium.memzero(keys.privateKey);
 }
+
+export async function loadInboxDevice(
+  ownerId: string,
+  publicKey: string,
+): Promise<UnlockedInboxKeys | null> {
+  await sodium.ready;
+  validateOwner(ownerId);
+
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("chatter-inbox-device", 1);
+
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("keys")) {
+        request.result.createObjectStore("keys");
+      }
+    };
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+  let saved: UnlockedInboxKeys | undefined;
+
+  try {
+    saved = await new Promise<UnlockedInboxKeys | undefined>(
+      (resolve, reject) => {
+        const transaction = database.transaction("keys", "readonly");
+        const request = transaction.objectStore("keys").get("current");
+
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      },
+    );
+  } finally {
+    database.close();
+  }
+
+  if (!saved) return null;
+
+  if (
+    saved.ownerId !== ownerId ||
+    saved.publicKey !== publicKey ||
+    !(saved.privateKey instanceof Uint8Array) ||
+    saved.privateKey.length !== sodium.crypto_box_SECRETKEYBYTES
+  ) {
+    if (saved.privateKey instanceof Uint8Array) {
+      sodium.memzero(saved.privateKey);
+    }
+    return null;
+  }
+
+  const derivedPublicKey = encode(
+    sodium.crypto_scalarmult_base(saved.privateKey),
+  );
+
+  if (derivedPublicKey !== publicKey) {
+    sodium.memzero(saved.privateKey);
+    throw new Error("Saved message access is invalid. Restore it again.");
+  }
+
+  return saved;
+}
