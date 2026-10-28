@@ -1,12 +1,33 @@
 "use client";
 
 import Link from "next/link";
+import {
+  packMedia,
+  readMedia,
+  validMediaFile,
+  type MediaAttachment,
+} from "@/lib/inbox-media-content";
+import { uploadInboxMedia } from "@/lib/inbox-media-client";
+import mediaStyles from "./inbox-media.module.css";
+import Image from "next/image";
+import ExpressionPicker from "./expression-picker";
+import StickerCreator from "./sticker-creator";
+import MessageContent from "./message-content";
+import styles from "./expressions.module.css";
+import {
+  packSticker,
+  validMessageContent,
+  type Sticker,
+} from "@/lib/message-content";
+import { saveSticker } from "@/lib/sticker-library";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase";
 import { authenticatedRequest } from "@/lib/inbox-client";
 import type { InboxMessage } from "@/lib/inbox-client";
-import { clearInboxKeys, unlockInboxKeys } from "@/lib/inbox-keys";
+import { loadInboxDevice, trustInboxPeer } from "@/lib/inbox-device";
+import { Send, Smile, Circle, X, Paperclip } from "lucide-react";
+import { clearInboxKeys } from "@/lib/inbox-keys";
 import type { InboxKeyBackup, UnlockedInboxKeys } from "@/lib/inbox-keys";
 import { decryptInboxMessage, encryptInboxMessage } from "@/lib/inbox-crypto";
 import type { EncryptedMessage, MessageContext } from "@/lib/inbox-crypto";
@@ -17,6 +38,8 @@ type Props = {
   canSend: boolean;
   onSent: () => Promise<void>;
   onReport: (messageId: string) => void;
+  onReady?: (ready: boolean) => void;
+  peerName?: string;
 };
 
 type PendingMessage = {
@@ -37,7 +60,43 @@ export default function EncryptedThread({
   canSend,
   onSent,
   onReport,
+  onReady,
+  peerName = "Reader",
 }: Props) {
+  const [selectedFile, setSelectedFile] = useState<{
+    file: File;
+    url: string;
+  } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const attachmentInput = useRef<HTMLInputElement>(null);
+  const previewUrl = useRef("");
+  const uploadController = useRef<AbortController | null>(null);
+  const preparedMedia = useRef<{
+    file: File;
+    viewOnce: boolean;
+    attachment: MediaAttachment;
+  } | null>(null);
+  function removeFile() {
+    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+    previewUrl.current = "";
+    setSelectedFile(null);
+    preparedMedia.current = null;
+  }
+  function selectFile(file?: File) {
+    if (!file || busyRef.current) return;
+    if (!validMediaFile(file.type, file.size)) {
+      setError(
+        "Choose a JPG, PNG or WebP photo up to 5 MB, or an MP4/WebM video up to 20 MB.",
+      );
+      return;
+    }
+    removeFile();
+    setSelectedSticker(null);
+    setEmojiOpen(false);
+    setError("");
+    previewUrl.current = URL.createObjectURL(file);
+    setSelectedFile({ file, url: previewUrl.current });
+  }
   const keys = useRef<UnlockedInboxKeys | null>(null);
   const pending = useRef<PendingMessage | null>(null);
   const active = useRef(false);
@@ -45,7 +104,18 @@ export default function EncryptedThread({
   const busyRef = useRef(false);
 
   const [unlocked, setUnlocked] = useState(false);
-  const [code, setCode] = useState("");
+  const [connecting, setConnecting] = useState(true);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [selectedSticker, setSelectedSticker] = useState<Sticker | null>(null);
+  const [ownerId, setOwnerId] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  const visibilityVersion = useRef(0);
+  const readyCallback = useRef(onReady);
+  useEffect(() => {
+    readyCallback.current = onReady;
+  }, [onReady]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -55,6 +125,7 @@ export default function EncryptedThread({
   const [openedView, setOpenedView] = useState<{
     messageId: string;
     text: string;
+    accessToken?: string;
   } | null>(null);
   const [consumedIds, setConsumedIds] = useState<string[]>([]);
 
@@ -70,42 +141,113 @@ export default function EncryptedThread({
 
   useEffect(() => {
     active.current = true;
-
+    let sequence = 0;
+    function reset() {
+      sequence += 1;
+      operation.current += 1;
+      if (keys.current) clearInboxKeys(keys.current);
+      keys.current = null;
+      pending.current = null;
+      uploadController.current?.abort();
+      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+      previewUrl.current = "";
+      preparedMedia.current = null;
+      setSelectedFile(null);
+      setUploadProgress(null);
+      setUnlocked(false);
+      setReadable({});
+      setOpenedView(null);
+      setText("");
+      setSelectedSticker(null);
+      setEmojiOpen(false);
+      setCreatorOpen(false);
+      setOwnerId(null);
+      setConsumedIds([]);
+      readyCallback.current?.(false);
+    }
     const unsubscribe = onAuthStateChanged(getFirebaseAuth(), (user) => {
-      if (keys.current && keys.current.ownerId !== user?.uid) {
-        operation.current += 1;
-        clearInboxKeys(keys.current);
-        keys.current = null;
-        pending.current = null;
-        setUnlocked(false);
-        setReadable({});
-        setOpenedView(null);
-        setConsumedIds([]);
-        setViewOnce(false);
-        setCode("");
-        setText("");
+      reset();
+      const ticket = sequence;
+      setConnecting(true);
+      async function restore() {
+        let restored: UnlockedInboxKeys | null = null;
+        try {
+          if (!user) return;
+          const result = await authenticatedRequest<{
+            backup: InboxKeyBackup | null;
+          }>("/api/inbox/keys");
+          if (!result.backup) return;
+          restored = await loadInboxDevice(user.uid, result.backup.publicKey);
+          if (!restored) return;
+          const peer = await authenticatedRequest<{
+            own: { ownerId: string; publicKey: string | null };
+            peer: { ownerId: string; publicKey: string | null };
+          }>(`/api/inbox/keys/peer/${encodeURIComponent(peerId)}`);
+          if (
+            peer.own.ownerId !== user.uid ||
+            peer.own.publicKey !== restored.publicKey ||
+            peer.peer.ownerId !== peerId ||
+            !peer.peer.publicKey
+          )
+            throw new Error("This person has not set up messages yet.");
+          if (
+            !active.current ||
+            ticket !== sequence ||
+            getFirebaseAuth().currentUser?.uid !== user.uid
+          )
+            return;
+          trustInboxPeer(user.uid, peerId, peer.peer.publicKey);
+          keys.current = restored;
+          restored = null;
+          setOwnerId(user.uid);
+          setUnlocked(true);
+          setError("");
+          readyCallback.current?.(true);
+        } catch (failure) {
+          if (active.current && ticket === sequence)
+            setError(
+              failure instanceof Error
+                ? failure.message
+                : "Could not connect messages.",
+            );
+        } finally {
+          if (restored) clearInboxKeys(restored);
+          if (active.current && ticket === sequence) setConnecting(false);
+        }
       }
+      void restore();
     });
-
+    function forgotten() {
+      reset();
+      setConnecting(false);
+    }
+    window.addEventListener("chatter:device-forgotten", forgotten);
     return () => {
       active.current = false;
+      uploadController.current?.abort();
+      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+      previewUrl.current = "";
+      preparedMedia.current = null;
+      sequence += 1;
       operation.current += 1;
       unsubscribe();
-
+      window.removeEventListener("chatter:device-forgotten", forgotten);
       if (keys.current) clearInboxKeys(keys.current);
       keys.current = null;
       pending.current = null;
     };
-  }, []);
+  }, [peerId]);
 
   useEffect(() => {
     function clearHiddenMessage() {
       if (document.visibilityState !== "visible") {
+        visibilityVersion.current += 1;
         setOpenedView(null);
       }
     }
 
     function clearLeavingMessage() {
+      visibilityVersion.current += 1;
       setOpenedView(null);
     }
 
@@ -179,87 +321,15 @@ export default function EncryptedThread({
     };
   }, [messages, peerId, unlocked]);
 
-  async function unlock() {
-    if (busyRef.current || !code.trim()) return;
-
-    busyRef.current = true;
-    setBusy(true);
-    setError("");
-    const version = ++operation.current;
-
-    let restored: UnlockedInboxKeys | null = null;
-
-    try {
-      const auth = getFirebaseAuth();
-      await auth.authStateReady();
-
-      const uid = auth.currentUser?.uid;
-      if (!uid) throw new Error("Please log in again.");
-
-      const result = await authenticatedRequest<{
-        backup: InboxKeyBackup | null;
-      }>("/api/inbox/keys");
-
-      if (!result.backup) {
-        throw new Error("Set up your messaging keys first.");
-      }
-
-      restored = await unlockInboxKeys(uid, result.backup, code);
-
-      if (
-        !active.current ||
-        operation.current !== version ||
-        auth.currentUser?.uid !== uid
-      ) {
-        return;
-      }
-
-      if (keys.current) clearInboxKeys(keys.current);
-
-      keys.current = restored;
-      restored = null;
-
-      setCode("");
-      setUnlocked(true);
-      setNotice("Inbox unlocked in this conversation.");
-    } catch (failure) {
-      if (active.current && operation.current === version) {
-        setError(failure instanceof Error ? failure.message : "Unlock failed.");
-      }
-    } finally {
-      if (restored) clearInboxKeys(restored);
-      busyRef.current = false;
-      if (active.current) setBusy(false);
-    }
-  }
-
-  function lock() {
-    if (busyRef.current) return;
-
-    operation.current += 1;
-    if (keys.current) clearInboxKeys(keys.current);
-    keys.current = null;
-    pending.current = null;
-
-    setUnlocked(false);
-    setReadable({});
-    setOpenedView(null);
-    setViewOnce(false);
-    setCode("");
-    setText("");
-    setNotice("Inbox locked.");
-    setError("");
-  }
-
   async function send() {
     const ownKeys = keys.current;
-    const value = text.trim();
+    let value = selectedSticker ? packSticker(selectedSticker) : text.trim();
 
     if (
       busyRef.current ||
       !ownKeys ||
-      !value ||
-      value.length > 2000 ||
+      (!selectedFile && !value) ||
+      (!selectedFile && !validMessageContent(value)) ||
       !canSend
     ) {
       return;
@@ -267,13 +337,14 @@ export default function EncryptedThread({
 
     busyRef.current = true;
     setBusy(true);
+    setEmojiOpen(false);
     setError("");
     setNotice("");
     const version = ++operation.current;
 
     try {
       if (getFirebaseAuth().currentUser?.uid !== ownKeys.ownerId) {
-        throw new Error("Your account changed. Unlock the inbox again.");
+        throw new Error("Your account changed. Please reopen messages.");
       }
 
       const result = await authenticatedRequest<{
@@ -296,6 +367,44 @@ export default function EncryptedThread({
         throw new Error("Verify this person’s fingerprint before sending.");
       }
 
+      let media: MediaAttachment | null = null;
+      if (selectedFile) {
+        const previous = preparedMedia.current;
+        if (
+          previous &&
+          previous.file === selectedFile.file &&
+          previous.viewOnce === viewOnce
+        ) {
+          media = previous.attachment;
+        } else {
+          const controller = new AbortController();
+          uploadController.current = controller;
+          media = await uploadInboxMedia(
+            selectedFile.file,
+            ownKeys.ownerId,
+            peerId,
+            viewOnce,
+            controller.signal,
+            (percent) => {
+              if (active.current && operation.current === version)
+                setUploadProgress(percent);
+            },
+          );
+          if (
+            !active.current ||
+            operation.current !== version ||
+            keys.current !== ownKeys
+          )
+            return;
+          preparedMedia.current = {
+            file: selectedFile.file,
+            viewOnce,
+            attachment: media,
+          };
+        }
+        value = packMedia(media);
+      }
+
       if (
         !pending.current ||
         pending.current.text !== value ||
@@ -305,7 +414,7 @@ export default function EncryptedThread({
         pending.current.context.recipientPublicKey !== peerKey
       ) {
         const context: MessageContext = {
-          messageId: crypto.randomUUID(),
+          messageId: media?.id ?? crypto.randomUUID(),
           senderId: ownKeys.ownerId,
           recipientId: peerId,
           senderPublicKey: ownKeys.publicKey,
@@ -348,18 +457,19 @@ export default function EncryptedThread({
           recipientPublicKey: message.context.recipientPublicKey,
           viewOnce: message.context.viewOnce === true,
           encrypted: message.encrypted,
+          mediaId: readMedia(message.text)?.id,
         }),
       });
 
       if (!active.current || operation.current !== version) return;
 
       pending.current = null;
-      setText("");
+      if (!selectedSticker && !selectedFile) setText("");
+      removeFile();
+      setSelectedSticker(null);
       setViewOnce(false);
       setNotice(
-        message.context.viewOnce
-          ? "View-once message sent."
-          : "Encrypted message sent.",
+        message.context.viewOnce ? "View-once message sent." : "Message sent.",
       );
 
       try {
@@ -377,7 +487,10 @@ export default function EncryptedThread({
       }
     } finally {
       busyRef.current = false;
-      if (active.current) setBusy(false);
+      if (active.current) {
+        setBusy(false);
+        setUploadProgress(null);
+      }
     }
   }
 
@@ -400,12 +513,14 @@ export default function EncryptedThread({
 
     busyRef.current = true;
     setBusy(true);
+    setEmojiOpen(false);
     setError("");
     setNotice("");
     setOpenedView(null);
 
     const version = ++operation.current;
     let released = false;
+    const visibleAtStart = visibilityVersion.current;
 
     function isCurrent() {
       if (!ownKeys) return false;
@@ -440,6 +555,7 @@ export default function EncryptedThread({
       const result = await authenticatedRequest<{
         encrypted: EncryptedMessage;
         context: MessageContext;
+        mediaAccessToken?: string;
       }>("/api/inbox/encrypted", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -470,7 +586,10 @@ export default function EncryptedThread({
 
       if (!isCurrent()) return;
 
-      if (document.visibilityState !== "visible") {
+      if (
+        document.visibilityState !== "visible" ||
+        visibilityVersion.current !== visibleAtStart
+      ) {
         setNotice(
           "The message was consumed while this tab was hidden and cannot be reopened.",
         );
@@ -480,6 +599,7 @@ export default function EncryptedThread({
       setOpenedView({
         messageId: message.id,
         text: plaintext,
+        accessToken: result.mediaAccessToken,
       });
     } catch (failure) {
       if (isCurrent()) {
@@ -515,227 +635,388 @@ export default function EncryptedThread({
   }
 
   return (
-    <div className="mt-6">
+    <div className="chat-thread">
       {error && (
-        <p role="alert" className="mb-4 text-sm text-danger">
+        <p role="alert" className="chat-feedback">
           {error}
         </p>
       )}
-
       {notice && (
-        <p role="status" className="mb-4 text-sm text-primary">
+        <p role="status" className="chat-feedback">
           {notice}
         </p>
       )}
-
-      {!unlocked ? (
-        <form
-          className="space-y-3 rounded-lg border border-border p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void unlock();
-          }}
-        >
-          <label className="block">
-            <span className="form-label">Recovery code</span>
-            <input
-              type="password"
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              className="form-input mt-2"
-            />
-          </label>
-
-          <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="submit"
-              disabled={busy || !code.trim()}
-              className="button-primary disabled:opacity-50"
-            >
-              Unlock inbox
-            </button>
-
-            <Link
-              href="/inbox/security"
-              className="text-sm text-primary underline"
-            >
-              Set up messaging keys
-            </Link>
-          </div>
-        </form>
-      ) : (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={lock}
-          className="button-secondary"
-        >
-          Lock inbox
-        </button>
+      {!unlocked && (
+        <div className="chat-setup-note" role="status">
+          {connecting ? (
+            "Connecting messages…"
+          ) : (
+            <>
+              Set up message access once on this browser.{" "}
+              <Link href="/inbox/security">Continue setup</Link>
+            </>
+          )}
+        </div>
       )}
-
-      {openedView && (
-        <section
-          aria-label="Opened view-once message"
-          className="mt-6 rounded-lg border border-primary bg-surface p-5"
-        >
-          <div className="flex items-center justify-between gap-4">
-            <h3 className="font-semibold">View-once message</h3>
-
-            <button
-              type="button"
-              onClick={() => setOpenedView(null)}
-              className="button-secondary"
-            >
-              Close message
-            </button>
-          </div>
-
-          <p className="mt-2 text-sm text-muted">
-            Closing this message or hiding this tab removes it from view. It
-            cannot be reopened.
-          </p>
-
-          <p
-            role="status"
-            className="mt-5 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+      <div className="chat-history" aria-label="Message history" tabIndex={0}>
+        <div className="chat-profile-intro">
+          <Link href={`/authors/${encodeURIComponent(peerId)}`}>
+            {peerName}
+          </Link>
+          <Link
+            className="chat-pill"
+            href={`/authors/${encodeURIComponent(peerId)}`}
           >
-            {openedView.text}
-          </p>
-        </section>
-      )}
-
-      <div className="my-6 max-h-[420px] space-y-3 overflow-y-auto">
+            View profile
+          </Link>
+        </div>
         {uniqueMessages.length === 0 && (
-          <p className="text-muted">Start the conversation.</p>
+          <p className="chat-date">Start your conversation.</p>
         )}
-
         {uniqueMessages.map((message) => {
-          const consumed =
-            message.opened === true || consumedIds.includes(message.id);
-
+          const consumed = message.opened || consumedIds.includes(message.id);
+          const createdAt = (
+            message as InboxMessage & { createdAt?: string | null }
+          ).createdAt;
           return (
             <article
-              key={`${message.id}-${message.mine ? "mine" : "peer"}`}
-              className={`max-w-[90%] rounded-lg p-3 ${
-                message.mine
-                  ? "ml-auto bg-primary text-primary-foreground"
-                  : "bg-surface-muted"
-              }`}
+              key={message.id}
+              className={`chat-message ${message.mine ? "is-mine" : "is-theirs"}`}
+              aria-label={message.mine ? "Your message" : "Received message"}
             >
-              <p className="mb-1 text-xs">
-                {message.mine ? "You" : "Them"}
-                {" · "}
-                {message.viewOnce
-                  ? "Encrypted · View once"
-                  : message.encrypted
-                    ? "Encrypted"
-                    : "Older message · unencrypted"}
-              </p>
-
               {message.viewOnce ? (
-                <div className="space-y-3">
-                  <p>
+                <>
+                  <span>
                     {consumed
-                      ? "This message has been opened."
+                      ? "Opened"
                       : message.mine
-                        ? "View-once message sent."
-                        : "Open this message once."}
-                  </p>
-
+                        ? "View-once message"
+                        : "View-once message received"}
+                  </span>
                   {!message.mine && !consumed && (
-                    <>
-                      <p className="text-xs">
-                        Opening consumes the message, even if the connection
-                        fails afterward.
-                      </p>
-
-                      <button
-                        type="button"
-                        disabled={busy || !unlocked || !canSend}
-                        onClick={() => void openOnce(message)}
-                        className="button-secondary disabled:opacity-50"
-                      >
-                        {busy ? "Please wait…" : "Open once"}
-                      </button>
-
-                      {!unlocked && (
-                        <p className="text-xs">Unlock your inbox first.</p>
-                      )}
-                    </>
+                    <button
+                      className="chat-open-once"
+                      disabled={busy || !unlocked || !canSend}
+                      onClick={() => void openOnce(message)}
+                    >
+                      Open once
+                    </button>
                   )}
-                </div>
+                </>
               ) : (
-                <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                  {message.encrypted
-                    ? unlocked
-                      ? readable[message.id] || "Decrypting…"
-                      : "Unlock your inbox to read this message."
-                    : message.text}
-                </p>
+                <MessageContent
+                  value={
+                    message.encrypted
+                      ? unlocked
+                        ? readable[message.id] || "Loading message…"
+                        : "Restore message access to read this message."
+                      : message.text || ""
+                  }
+                />
               )}
-
+              {createdAt && Number.isFinite(new Date(createdAt).getTime()) && (
+                <time
+                  dateTime={createdAt}
+                  title={new Date(createdAt).toLocaleString()}
+                >
+                  {new Date(createdAt).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </time>
+              )}
               {!message.mine && !message.encrypted && !message.viewOnce && (
                 <button
-                  type="button"
-                  disabled={busy}
+                  className="chat-report"
                   onClick={() => onReport(message.id)}
-                  className="mt-3 text-xs underline"
+                  disabled={busy}
                 >
-                  Report message
+                  Report
                 </button>
               )}
             </article>
           );
         })}
       </div>
-
+      {openedView && (
+        <section
+          className="chat-once-view"
+          aria-label="Opened view-once message"
+        >
+          <div>
+            <strong>View-once message</strong>
+            <button
+              className="chat-icon-button"
+              aria-label="Close message"
+              onClick={() => setOpenedView(null)}
+            >
+              <X size={20} />
+            </button>
+          </div>
+          <MessageContent
+            value={openedView.text}
+            accessToken={openedView.accessToken}
+          />
+          <small>
+            Closing this message or hiding the tab removes it from view.
+          </small>
+        </section>
+      )}
+      {creatorOpen && ownerId && (
+        <StickerCreator
+          onClose={() => {
+            setCreatorOpen(false);
+            pickerButton.current?.focus();
+          }}
+          onUse={(sticker, save) => {
+            if (getFirebaseAuth().currentUser?.uid !== ownerId)
+              throw new Error("Your account changed. Reopen messages.");
+            if (save) saveSticker(ownerId, sticker);
+            removeFile();
+            setSelectedSticker(sticker);
+            setCreatorOpen(false);
+            setEmojiOpen(false);
+            pickerButton.current?.focus();
+          }}
+        />
+      )}
+      {selectedSticker && (
+        <div className={styles.draft}>
+          <Image
+            src={selectedSticker.dataUrl}
+            alt={selectedSticker.label}
+            width={64}
+            height={64}
+            unoptimized
+          />
+          <span>
+            {viewOnce ? "View-once sticker" : "Sticker ready to send"}
+            {text.trim() ? " · Your text draft is kept separately" : ""}
+          </span>
+          <button
+            type="button"
+            className={styles.icon}
+            aria-label="Remove selected sticker"
+            disabled={busy}
+            onClick={() => setSelectedSticker(null)}
+          >
+            <X size={20} />
+          </button>
+        </div>
+      )}
+      {selectedFile && (
+        <div className={mediaStyles.draft}>
+          {selectedFile.file.type.startsWith("image/") ? (
+            <Image
+              src={selectedFile.url}
+              alt="Attachment preview"
+              width={84}
+              height={70}
+              unoptimized
+              className={mediaStyles.thumbnail}
+            />
+          ) : (
+            <video
+              src={selectedFile.url}
+              className={mediaStyles.thumbnail}
+              controls
+              preload="metadata"
+              playsInline
+              aria-label="Video attachment preview"
+            />
+          )}
+          <div className={mediaStyles.details}>
+            <strong>{selectedFile.file.name}</strong>
+            <small>
+              {(selectedFile.file.size / 1048576).toFixed(1)} MB ·{" "}
+              {viewOnce ? "View once" : "Ready to send"}
+            </small>
+            {text.trim() && <small>Your text draft is kept separately.</small>}
+          </div>
+          <button
+            type="button"
+            className="chat-icon-button"
+            disabled={busy}
+            aria-label="Remove attachment"
+            onClick={removeFile}
+          >
+            <X size={20} />
+          </button>
+        </div>
+      )}
+      {uploadProgress !== null && (
+        <div className={mediaStyles.progress} role="status">
+          <span>
+            {uploadProgress === 0
+              ? "Preparing attachment…"
+              : uploadProgress < 100
+                ? `Uploading ${uploadProgress}%`
+                : "Upload complete. Sending message…"}
+          </span>
+          <progress
+            value={uploadProgress}
+            max={100}
+            aria-label="Attachment upload progress"
+          />
+          {uploadProgress < 100 && (
+            <button
+              className={mediaStyles.cancel}
+              type="button"
+              onClick={() => uploadController.current?.abort()}
+            >
+              Cancel upload
+            </button>
+          )}
+        </div>
+      )}
       <form
+        className="chat-composer"
         onSubmit={(event) => {
           event.preventDefault();
           void send();
         }}
       >
-        <label className="block">
-          <span className="form-label">Your message</span>
-          <textarea
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            disabled={busy || !unlocked || !canSend}
-            maxLength={2000}
-            rows={4}
-            className="form-input mt-2"
-          />
-        </label>
-
-        <label className="mt-4 flex items-start gap-3">
-          <input
-            type="checkbox"
-            checked={viewOnce}
-            onChange={(event) => setViewOnce(event.target.checked)}
-            disabled={busy || !unlocked || !canSend}
-            className="mt-1 size-4 accent-primary"
-          />
-
-          <span>
-            <span className="block text-sm font-medium">View once</span>
-            <span className="mt-1 block text-xs text-muted">
-              The recipient can open this message once. You cannot reopen it
-              after sending.
-            </span>
-          </span>
-        </label>
-
+        <input
+          ref={attachmentInput}
+          className="sr-only"
+          type="file"
+          tabIndex={-1}
+          aria-label="Choose photo or video"
+          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
+          onChange={(event) => {
+            selectFile(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+        />
         <button
-          type="submit"
-          disabled={busy || !unlocked || !canSend || !text.trim()}
-          className="button-primary mt-3 disabled:opacity-50"
+          type="button"
+          className="chat-composer-action"
+          aria-label="Attach photo or video"
+          title="Attach photo or video"
+          disabled={busy || !unlocked || !canSend}
+          onClick={() => attachmentInput.current?.click()}
         >
-          {busy ? "Please wait…" : viewOnce ? "Send once" : "Send"}
+          <Paperclip size={22} />
         </button>
+        {emojiOpen && ownerId && (
+          <ExpressionPicker
+            key={ownerId}
+            ownerId={ownerId}
+            onClose={() => {
+              setEmojiOpen(false);
+              pickerButton.current?.focus();
+            }}
+            onCreate={() => {
+              setEmojiOpen(false);
+              setCreatorOpen(true);
+            }}
+            onSticker={(sticker) => {
+              removeFile();
+              setSelectedSticker(sticker);
+              setEmojiOpen(false);
+            }}
+            onEmoji={(emoji) => {
+              if (selectedSticker || selectedFile) {
+                setError(
+                  "Remove the selected attachment to write a text message.",
+                );
+                return;
+              }
+              const input = inputRef.current;
+              const start = input?.selectionStart ?? text.length;
+              const end = input?.selectionEnd ?? text.length;
+              const next = text.slice(0, start) + emoji + text.slice(end);
+              if (next.length > 2000) {
+                setError("Your message has reached 2,000 characters.");
+                return;
+              }
+              setText(next);
+              requestAnimationFrame(() => {
+                input?.focus();
+                input?.setSelectionRange(
+                  start + emoji.length,
+                  start + emoji.length,
+                );
+              });
+            }}
+          />
+        )}
+        <button
+          type="button"
+          className="chat-composer-action"
+          ref={pickerButton}
+          title="Emojis and stickers"
+          aria-label="Choose emojis or stickers"
+          aria-expanded={emojiOpen}
+          disabled={busy || !unlocked || !canSend}
+          onClick={() => setEmojiOpen((value) => !value)}
+        >
+          <Smile size={24} />
+        </button>
+        <button
+          type="button"
+          className={`chat-composer-action ${viewOnce ? "is-active" : ""}`}
+          title="View once"
+          aria-label="Send as view once"
+          aria-pressed={viewOnce}
+          disabled={busy || !unlocked || !canSend}
+          onClick={() => setViewOnce((value) => !value)}
+        >
+          <Circle size={23} />
+          <span className="chat-once-number">1</span>
+        </button>
+        <div className="chat-input-wrap">
+          <label className="sr-only" htmlFor="chat-message-input">
+            Message
+          </label>
+          <textarea
+            ref={inputRef}
+            id="chat-message-input"
+            placeholder={
+              selectedFile
+                ? "Attachment ready to send"
+                : selectedSticker
+                  ? "Sticker ready to send"
+                  : viewOnce
+                    ? "View-once message…"
+                    : "Message…"
+            }
+            value={text}
+            maxLength={2000}
+            rows={1}
+            disabled={
+              busy ||
+              !unlocked ||
+              !canSend ||
+              !!selectedSticker ||
+              !!selectedFile
+            }
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="chat-send"
+            aria-label="Send message"
+            disabled={
+              busy ||
+              !unlocked ||
+              !canSend ||
+              (!selectedSticker && !selectedFile && !text.trim())
+            }
+          >
+            <Send size={21} />
+          </button>
+        </div>
       </form>
     </div>
   );

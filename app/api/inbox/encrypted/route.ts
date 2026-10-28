@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { ApiError, apiErrorResponse, requireUserId } from "@/lib/api-auth";
@@ -6,6 +6,8 @@ import { getAdminDb } from "@/lib/firebase-admin";
 import { nextMessageUsage } from "@/lib/message-limits";
 import { getPublicAuthor } from "@/lib/server-authors";
 
+import { verifyPendingMedia } from "@/lib/server-inbox-media";
+import { validMediaId } from "@/lib/inbox-media-content";
 export const runtime = "nodejs";
 
 function validId(value: unknown): value is string {
@@ -98,6 +100,7 @@ export async function POST(request: Request) {
       const messageId: string = body.messageId;
       const messageRef = conversationRef.collection("messages").doc(messageId);
 
+      const accessToken = randomBytes(32).toString("base64url");
       const result = await db.runTransaction(async (transaction) => {
         const [conversation, message, myBlock, theirBlock] = await Promise.all([
           transaction.get(conversationRef),
@@ -152,7 +155,26 @@ export async function POST(request: Request) {
           throw new ApiError("This encrypted message is unavailable.", 409);
         }
 
+        if (data.mediaId) {
+          if (data.mediaId !== messageId || !validMediaId(data.mediaId))
+            throw new ApiError("Invalid attachment reference.", 409);
+          const mediaRef = db.doc(`inboxMedia/${data.mediaId}`);
+          const media = (await transaction.get(mediaRef)).data();
+          if (
+            !media ||
+            media.state !== "attached" ||
+            media.senderId !== peerId ||
+            media.recipientId !== uid ||
+            media.viewOnce !== true
+          )
+            throw new ApiError("This attachment is unavailable.", 410);
+          transaction.update(mediaRef, {
+            state: "consumed",
+            cleanupAt: Timestamp.fromMillis(Date.now() + 15 * 60 * 1000),
+          });
+        }
         const envelope = {
+          ...(data.mediaId ? { mediaAccessToken: accessToken } : {}),
           encrypted: {
             version: 2 as const,
             nonce: data.encrypted.nonce,
@@ -171,6 +193,16 @@ export async function POST(request: Request) {
         transaction.update(messageRef, {
           encrypted: FieldValue.delete(),
           openedAt: Timestamp.now(),
+          ...(data.mediaId
+            ? {
+                mediaAccessHash: createHash("sha256")
+                  .update(accessToken)
+                  .digest("hex"),
+                mediaAccessExpiresAt: Timestamp.fromMillis(
+                  Date.now() + 2 * 60 * 1000,
+                ),
+              }
+            : {}),
         });
 
         return envelope;
@@ -205,6 +237,10 @@ export async function POST(request: Request) {
     }
 
     const requestId: string = body.requestId;
+    const mediaId: string | null = body.mediaId == null ? null : body.mediaId;
+    if (mediaId !== null && (!validMediaId(mediaId) || mediaId !== requestId))
+      throw new ApiError("Invalid attachment reference.", 400);
+    if (mediaId) await verifyPendingMedia(mediaId, uid, peerId, viewOnce);
     const senderPublicKey: string = body.senderPublicKey;
     const recipientPublicKey: string = body.recipientPublicKey;
 
@@ -228,6 +264,7 @@ export async function POST(request: Request) {
           encrypted.version,
           encrypted.nonce,
           encrypted.ciphertext,
+          ...(mediaId ? [mediaId] : []),
         ]),
       )
       .digest("hex");
@@ -259,6 +296,7 @@ export async function POST(request: Request) {
         myBlock,
         theirBlock,
         usage,
+        mediaSnapshot,
       ] = await Promise.all([
         transaction.get(conversationRef),
         transaction.get(messageRef),
@@ -267,6 +305,9 @@ export async function POST(request: Request) {
         transaction.get(db.doc(`users/${uid}/blockedUsers/${peerId}`)),
         transaction.get(db.doc(`users/${peerId}/blockedUsers/${uid}`)),
         transaction.get(usageRef),
+        mediaId
+          ? transaction.get(db.doc(`inboxMedia/${mediaId}`))
+          : Promise.resolve(null),
       ]);
 
       const conversationData = conversation.data();
@@ -286,7 +327,8 @@ export async function POST(request: Request) {
           existing.recipientId === peerId &&
           existing.senderPublicKey === senderPublicKey &&
           existing.recipientPublicKey === recipientPublicKey &&
-          (existing.viewOnce === true) === viewOnce;
+          (existing.viewOnce === true) === viewOnce &&
+          (existing.mediaId ?? null) === mediaId;
 
         const sameEnvelope =
           typeof existing.envelopeHash === "string"
@@ -332,6 +374,23 @@ export async function POST(request: Request) {
         );
       }
 
+      if (mediaId) {
+        const media = mediaSnapshot?.data();
+        if (
+          !media ||
+          media.state !== "pending" ||
+          media.senderId !== uid ||
+          media.recipientId !== peerId ||
+          media.viewOnce !== viewOnce ||
+          !media.cleanupAt ||
+          media.cleanupAt.toMillis() <= Date.now()
+        )
+          throw new ApiError(
+            "The attachment expired or was already used. Select it again.",
+            410,
+          );
+      }
+
       let nextUsage;
 
       try {
@@ -346,6 +405,11 @@ export async function POST(request: Request) {
       const now = Timestamp.now();
 
       transaction.set(usageRef, nextUsage);
+      if (mediaId)
+        transaction.update(db.doc(`inboxMedia/${mediaId}`), {
+          state: "attached",
+          cleanupAt: FieldValue.delete(),
+        });
 
       transaction.create(messageRef, {
         senderId: uid,
@@ -354,6 +418,7 @@ export async function POST(request: Request) {
         recipientPublicKey,
         encrypted,
         envelopeHash,
+        ...(mediaId ? { mediaId } : {}),
         viewOnce,
         createdAt: now,
       });

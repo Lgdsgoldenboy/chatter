@@ -1,4 +1,6 @@
 import sodium from "libsodium-wrappers";
+import { readMedia } from "./inbox-media-content";
+import { validMessageContent } from "@/lib/message-content";
 import type { UnlockedInboxKeys } from "@/lib/inbox-keys";
 
 export type MessageContext = {
@@ -95,9 +97,20 @@ export async function encryptInboxMessage(
 
   const trimmed = text.trim();
 
-  if (!trimmed || trimmed.length > 2000) {
-    throw new Error("Write a message between 1 and 2,000 characters.");
+  if (!validMessageContent(trimmed)) {
+    throw new Error(
+      "Write 1–2,000 characters, choose a sticker, or attach a photo/video.",
+    );
   }
+
+  const media = readMedia(trimmed);
+  if (
+    media &&
+    (media.id !== context.messageId ||
+      media.senderId !== context.senderId ||
+      media.recipientId !== context.recipientId)
+  )
+    throw new Error("Attachment identity does not match the message.");
 
   const recipientKey = decode(
     context.recipientPublicKey,
@@ -218,12 +231,19 @@ export async function decryptInboxMessage(
       payload.recipientPublicKey !== context.recipientPublicKey ||
       !("text" in payload) ||
       typeof payload.text !== "string" ||
-      !payload.text.trim() ||
-      payload.text.length > 2000
+      !validMessageContent(payload.text)
     ) {
       throw new Error("Message context does not match.");
     }
 
+    const media = readMedia(payload.text);
+    if (
+      media &&
+      (media.id !== context.messageId ||
+        media.senderId !== context.senderId ||
+        media.recipientId !== context.recipientId)
+    )
+      throw new Error("Attachment identity does not match the message.");
     return payload.text;
   } catch {
     throw new Error(
