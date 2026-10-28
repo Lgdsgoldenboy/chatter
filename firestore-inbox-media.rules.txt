@@ -1,0 +1,10 @@
+// Merge these matches INSIDE your existing /databases/{database}/documents block.
+// This is a fragment, not a replacement for your existing rules file.
+match /inboxMedia/{id} {
+  allow read, write: if false;
+}
+match /inboxMediaLimits/{id} {
+  allow read, write: if false;
+}
+// The server uses Firebase Admin. Browsers use the authenticated API routes.
+// A broader wildcard allow would still grant access: narrow any such allow.

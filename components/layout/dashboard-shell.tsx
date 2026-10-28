@@ -14,6 +14,7 @@ import {
   House,
   LogOut,
   Mail,
+  Bell,
   Menu,
   PenLine,
   Settings,
@@ -146,6 +147,82 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
       .map((part) => part[0])
       .join("")
       .toUpperCase() || "R";
+
+  if (pathname === "/inbox") {
+    return (
+      <div className="chat-workspace">
+        <a className="sr-only focus:not-sr-only" href="#dashboard-content">
+          Skip to chat
+        </a>
+        <aside className="chat-rail" aria-label="Main navigation">
+          <Link
+            href="/feed"
+            className="chat-rail-brand"
+            aria-label="Chatter home"
+          >
+            c.
+          </Link>
+          <nav>
+            {navigation
+              .filter((item) => item.ready)
+              .map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={item.href === "/inbox" ? "page" : undefined}
+                    className="chat-icon-button"
+                  >
+                    <Icon size={27} strokeWidth={1.8} />
+                  </Link>
+                );
+              })}
+            <Link
+              href="/inbox?tab=notifications"
+              className="chat-icon-button"
+              title="Notifications"
+              aria-label="Notifications"
+            >
+              <Bell size={27} strokeWidth={1.8} />
+            </Link>
+          </nav>
+          <div className="chat-rail-bottom">
+            <Link
+              href="/profile"
+              title="Your profile"
+              aria-label="Your profile"
+            >
+              <AccountAvatar
+                key={session.user.uid}
+                userId={session.user.uid}
+                initials={initials}
+              />
+            </Link>
+            <button
+              className="chat-icon-button"
+              title="Log out"
+              aria-label="Log out"
+              disabled={loggingOut}
+              onClick={handleLogout}
+            >
+              <LogOut size={23} />
+            </button>
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-danger">
+              {error}
+            </p>
+          )}
+        </aside>
+        <main id="dashboard-content" className="chat-workspace-main">
+          {children}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen">

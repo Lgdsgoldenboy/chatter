@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { authenticatedRequest } from "@/lib/inbox-client";
 import { getFirebaseAuth } from "@/lib/firebase";
@@ -14,6 +15,52 @@ type PendingSetup = {
   backup: InboxKeyBackup;
   recoveryCode: string;
 };
+
+const deviceDatabaseName = "chatter-inbox-device";
+const deviceStoreName = "keys";
+const deviceRecordKey = "current";
+
+function openDeviceDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(deviceDatabaseName, 1);
+
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(deviceStoreName)) {
+        request.result.createObjectStore(deviceStoreName);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function rememberInboxDevice(
+  keys: Awaited<ReturnType<typeof unlockInboxKeys>>,
+) {
+  const database = await openDeviceDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const request = database
+      .transaction(deviceStoreName, "readwrite")
+      .objectStore(deviceStoreName)
+      .put(keys, deviceRecordKey);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  database.close();
+}
+
+async function forgetInboxDevice(_uid: string) {
+  const database = await openDeviceDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const request = database
+      .transaction(deviceStoreName, "readwrite")
+      .objectStore(deviceStoreName)
+      .delete(deviceRecordKey);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  database.close();
+}
 
 export default function InboxKeySetup() {
   const [backup, setBackup] = useState<InboxKeyBackup | null>(null);
@@ -127,10 +174,23 @@ export default function InboxKeySetup() {
 
       if (!mounted.current) return;
 
+      const uid = getFirebaseAuth().currentUser?.uid;
+      if (!uid || uid !== pending.backup.ownerId)
+        throw new Error("Your account changed.");
+      const restored = await unlockInboxKeys(
+        uid,
+        pending.backup,
+        pending.recoveryCode,
+      );
+      try {
+        await rememberInboxDevice(restored);
+      } finally {
+        clearInboxKeys(restored);
+      }
       setBackup(pending.backup);
       setPending(null);
       setCode("");
-      setNotice("Encrypted key backup saved.");
+      setNotice("Messages are ready on this browser.");
     } catch (failure) {
       if (mounted.current) {
         setError(
@@ -169,8 +229,9 @@ export default function InboxKeySetup() {
           throw new Error("Your account changed. Refresh the page.");
         }
 
+        await rememberInboxDevice(keys);
         setCode("");
-        setNotice("Recovery verified. Your messaging keys were restored.");
+        setNotice("Messages are ready on this browser. Return to your inbox.");
       } finally {
         clearInboxKeys(keys);
       }
@@ -193,8 +254,8 @@ export default function InboxKeySetup() {
       <h2 className="text-2xl">Message recovery</h2>
 
       <p className="mt-3 text-sm text-muted">
-        Keep your recovery code somewhere safe. You can use it to restore access
-        to your private messages on another device.
+        Set up message access once on this browser. Your recovery code is not
+        saved here. Only do this on a browser you trust.
       </p>
 
       {loading && (
@@ -222,7 +283,7 @@ export default function InboxKeySetup() {
           onClick={() => void beginSetup()}
           className="button-primary mt-5"
         >
-          {busy ? "Creating keys…" : "Create messaging keys"}
+          {busy ? "Creating keys…" : "Set up messages"}
         </button>
       )}
 
@@ -263,7 +324,7 @@ export default function InboxKeySetup() {
             disabled={busy || code.trim() !== pending.recoveryCode}
             className="button-primary disabled:opacity-50"
           >
-            {busy ? "Saving…" : "Save encrypted backup"}
+            {busy ? "Saving…" : "Finish setup"}
           </button>
         </form>
       )}
@@ -299,10 +360,47 @@ export default function InboxKeySetup() {
             disabled={busy || !code.trim()}
             className="button-secondary disabled:opacity-50"
           >
-            {busy ? "Verifying…" : "Verify recovery"}
+            {busy ? "Verifying…" : "Restore on this browser"}
           </button>
         </form>
       )}
+      <div className="mt-6 flex flex-wrap gap-4">
+        <Link href="/inbox" className="button-primary">
+          Back to messages
+        </Link>
+        {backup && (
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={busy}
+            onClick={async () => {
+              const uid = getFirebaseAuth().currentUser?.uid;
+              if (
+                !uid ||
+                !window.confirm(
+                  "Remove saved message access from this browser? You will need your recovery code to restore it.",
+                )
+              )
+                return;
+              setBusy(true);
+              try {
+                await forgetInboxDevice(uid);
+                setNotice("Saved message access removed from this browser.");
+              } catch (error) {
+                setError(
+                  error instanceof Error
+                    ? error.message
+                    : "Could not remove device access.",
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Forget this browser
+          </button>
+        )}
+      </div>
     </section>
   );
 }

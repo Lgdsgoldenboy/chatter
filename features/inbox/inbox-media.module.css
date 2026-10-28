@@ -1,0 +1,87 @@
+.draft {
+  flex-shrink: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+.thumbnail {
+  width: 84px;
+  height: 70px;
+  object-fit: contain;
+  background: var(--background);
+  border-radius: 10px;
+}
+.details {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.details strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.details small {
+  color: var(--muted);
+}
+.progress {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  font-size: 13px;
+}
+.progress progress {
+  width: 100%;
+  accent-color: var(--primary);
+}
+.received {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  width: min(360px, 100%);
+}
+.load {
+  min-height: 90px;
+  min-width: min(210px, 100%);
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  padding: 16px;
+  font-size: 14px;
+}
+.load:disabled {
+  opacity: 0.6;
+}
+.filename {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  opacity: 0.8;
+}
+.photo,
+.player {
+  width: 100%;
+  height: auto;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 12px;
+}
+.player {
+  background: #111;
+}
+.error {
+  font-size: 13px;
+}
+.cancel {
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 5px 12px;
+  margin-top: 5px;
+}
+.received button:focus-visible,
+.cancel:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
