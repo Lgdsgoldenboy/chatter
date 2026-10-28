@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { rememberInboxDevice, forgetInboxDevice } from "@/lib/inbox-device";
 import { useEffect, useRef, useState } from "react";
 import { authenticatedRequest } from "@/lib/inbox-client";
 import { getFirebaseAuth } from "@/lib/firebase";
@@ -16,6 +15,52 @@ type PendingSetup = {
   backup: InboxKeyBackup;
   recoveryCode: string;
 };
+
+const deviceDatabaseName = "chatter-inbox-device";
+const deviceStoreName = "keys";
+const deviceRecordKey = "current";
+
+function openDeviceDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(deviceDatabaseName, 1);
+
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(deviceStoreName)) {
+        request.result.createObjectStore(deviceStoreName);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function rememberInboxDevice(
+  keys: Awaited<ReturnType<typeof unlockInboxKeys>>,
+) {
+  const database = await openDeviceDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const request = database
+      .transaction(deviceStoreName, "readwrite")
+      .objectStore(deviceStoreName)
+      .put(keys, deviceRecordKey);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  database.close();
+}
+
+async function forgetInboxDevice(_uid: string) {
+  const database = await openDeviceDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const request = database
+      .transaction(deviceStoreName, "readwrite")
+      .objectStore(deviceStoreName)
+      .delete(deviceRecordKey);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  database.close();
+}
 
 export default function InboxKeySetup() {
   const [backup, setBackup] = useState<InboxKeyBackup | null>(null);

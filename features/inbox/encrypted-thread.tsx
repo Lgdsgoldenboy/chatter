@@ -25,12 +25,48 @@ import { onAuthStateChanged } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase";
 import { authenticatedRequest } from "@/lib/inbox-client";
 import type { InboxMessage } from "@/lib/inbox-client";
-import { loadInboxDevice, trustInboxPeer } from "@/lib/inbox-device";
+import * as inboxKeys from "@/lib/inbox-keys";
 import { Send, Smile, Circle, X, Paperclip } from "lucide-react";
 import { clearInboxKeys } from "@/lib/inbox-keys";
 import type { InboxKeyBackup, UnlockedInboxKeys } from "@/lib/inbox-keys";
 import { decryptInboxMessage, encryptInboxMessage } from "@/lib/inbox-crypto";
 import type { EncryptedMessage, MessageContext } from "@/lib/inbox-crypto";
+
+const inboxKeyApi = inboxKeys as unknown as {
+  loadInboxDevice?: (
+    ownerId: string,
+    publicKey: string,
+  ) => Promise<UnlockedInboxKeys | null>;
+  restoreInboxDevice?: (
+    ownerId: string,
+    publicKey: string,
+  ) => Promise<UnlockedInboxKeys | null>;
+  restoreInboxKeys?: (
+    ownerId: string,
+    publicKey: string,
+  ) => Promise<UnlockedInboxKeys | null>;
+};
+
+async function loadInboxDevice(
+  ownerId: string,
+  publicKey: string,
+): Promise<UnlockedInboxKeys | null> {
+  const loader =
+    inboxKeyApi.loadInboxDevice ??
+    inboxKeyApi.restoreInboxDevice ??
+    inboxKeyApi.restoreInboxKeys;
+  if (!loader) {
+    throw new Error("Message access is unavailable on this browser.");
+  }
+  return loader(ownerId, publicKey);
+}
+
+function trustInboxPeer(ownerId: string, peerId: string, publicKey: string) {
+  localStorage.setItem(
+    `chatter:verified-inbox-key:v1:${ownerId}:${peerId}`,
+    publicKey,
+  );
+}
 
 type Props = {
   peerId: string;

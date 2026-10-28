@@ -22,7 +22,7 @@ export default function ChatAvatar({
   return (
     <span
       className="chat-avatar"
-      style={{ width: size, height: size }}
+      style={{ inlineSize: size, blockSize: size }}
       aria-hidden="true"
     >
       {src && failed !== src ? (
