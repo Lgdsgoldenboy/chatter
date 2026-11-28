@@ -115,7 +115,7 @@ export default function HomePage() {
               rounded-md border border-border bg-background p-6
               shadow-sm sm:right-0 sm:left-auto sm:max-w-sm"
             >
-              <p className="eyebrow mb-3">Featured story</p>
+              <p className="eyebrow mb-3 text-accent-warm">Featured story</p>
 
               <h2 className="text-2xl">
                 The quiet joy of getting lost in a good book
@@ -227,7 +227,7 @@ export default function HomePage() {
         <section
           id="writers"
           aria-labelledby="writers-heading"
-          className="bg-surface-muted"
+          className="section-cream"
         >
           <div
             className="page-container grid items-center gap-10 py-16

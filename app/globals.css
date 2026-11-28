@@ -16,12 +16,22 @@
 
   --danger: #b42318;
 
+  /* Logo colour: forest in light mode, cream in dark mode. */
+  --brand-color: #254d3b;
+
+  /* Cream: reading/editorial colour. Same in both modes. */
+  --cream: #f1ead9;
+  --cream-foreground: #141a16;
+
+  /* Clay: small warm highlights only (picks, unread dots). */
+  --accent-warm: #9a5530;
+
   color-scheme: light;
 }
 
 :root.dark {
   --background: #141a16;
-  --foreground: #edf2ec;
+  --foreground: #f1ead9;
 
   --surface: #1c241e;
   --surface-muted: #263229;
@@ -30,10 +40,13 @@
   --primary-hover: #bce8ca;
   --primary-foreground: #14271b;
 
-  --muted: #b0bdb1;
+  --muted: #b8b2a2;
   --border: #3b4b3e;
 
   --danger: #ffaaa0;
+
+  --brand-color: #f1ead9;
+  --accent-warm: #d9a27e;
 
   color-scheme: dark;
 }
@@ -56,6 +69,10 @@
   --color-muted: var(--muted);
   --color-border: var(--border);
   --color-danger: var(--danger);
+
+  --color-cream: var(--cream);
+  --color-cream-foreground: var(--cream-foreground);
+  --color-accent-warm: var(--accent-warm);
 
   --font-sans: var(--font-geist-sans);
   --font-serif: var(--font-lora);
@@ -232,8 +249,32 @@ textarea {
     text-transform: uppercase;
   }
 
+  /*
+   * Cream section: a light "page" inside dark layouts.
+   * Re-scopes the theme tokens so existing classes (.eyebrow,
+   * .button-primary, text-muted, border-border...) stay readable.
+   * Sage is never used on cream (1.3:1 contrast); forest replaces it.
+   */
+  .section-cream {
+    --background: #f8f3e8;
+    --foreground: var(--cream-foreground);
+    --surface: #faf6ec;
+    --surface-muted: #e8dfc9;
+    --primary: #254d3b;
+    --primary-hover: #193b2b;
+    --primary-foreground: var(--cream);
+    --muted: #5f5d52;
+    --border: #d6ccb4;
+    --brand-color: #254d3b;
+    --accent-warm: #9a5530;
+
+    background-color: var(--cream);
+    color: var(--foreground);
+    color-scheme: light;
+  }
+
   .brand {
-    color: var(--primary);
+    color: var(--brand-color);
     font-family: var(--font-serif), serif;
     font-size: 2.25rem;
     font-weight: 600;
@@ -384,7 +425,7 @@ textarea {
   font-size: 38px;
   font-weight: 700;
   line-height: 1;
-  color: var(--primary);
+  color: var(--brand-color);
   margin: 0 0 12px;
 }
 .chat-rail nav {
@@ -584,7 +625,7 @@ textarea {
   block-size: 8px;
   inline-size: 8px;
   border-radius: 50%;
-  background: #e5484d;
+  background: var(--accent-warm);
 }
 .chat-icon-button > .chat-unread-dot {
   position: absolute;
